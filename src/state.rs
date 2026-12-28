@@ -1,45 +1,68 @@
 use crate::binds::{Keys, Shortcut};
+use crate::capture::{self, Captures};
 use crate::config::{self, Config};
 use crate::control::{Control, VARIABLE};
+use crate::cursor::Cursors;
 use crate::displays::Shared;
+use crate::graphics::Graphics;
+use crate::headless::Headless;
+use crate::lock::Lock;
+use crate::monitors::{Monitor, Name, Shown, Space};
 use crate::nested::Nested;
+use crate::picker::Picker;
+use crate::session::run_alone;
 use crate::text;
-use crate::tree::{Area, Tree};
-use crate::windows::{Drag, Pane, Waiting};
-use smithay::backend::renderer::element::solid::SolidColorBuffer;
-use smithay::desktop::utils::{OutputPresentationFeedback, send_frames_surface_tree};
-use smithay::desktop::{PopupManager, Window};
+use crate::tree::Area;
+use crate::windows::{Drag, Edges, Pane, Waiting};
+use smithay::backend::renderer::element::RenderElementStates;
+use smithay::desktop::utils::{
+    OutputPresentationFeedback, send_frames_surface_tree,
+    surface_presentation_feedback_flags_from_states, take_presentation_feedback_surface_tree,
+};
+use smithay::desktop::{LayerSurface, PopupManager, Window};
 use smithay::input::keyboard::{KeyboardHandle, Keycode};
-use smithay::input::pointer::{CursorImageStatus, PointerHandle};
+use smithay::input::pointer::{CursorIcon, CursorImageStatus, PointerHandle};
 use smithay::input::{Seat, SeatState};
-use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::output::{Mode, Output};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, LoopSignal, PostAction};
-use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
+use smithay::reexports::calloop::{
+    EventLoop, Interest, LoopHandle, LoopSignal, PostAction, RegistrationToken,
+};
+use smithay::reexports::input::Device;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
-use smithay::utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Size, Transform};
+use smithay::utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Size};
 use smithay::wayland::compositor::{
-    CompositorClientState, CompositorState, send_surface_state, with_states,
+    CompositorClientState, CompositorState, get_parent, send_surface_state, with_states,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::DmabufState;
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
+use smithay::wayland::foreign_toplevel_list::ForeignToplevelListState;
 use smithay::wayland::fractional_scale::{FractionalScaleManagerState, with_fractional_scale};
+use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
+use smithay::wayland::idle_notify::IdleNotifierState;
+use smithay::wayland::image_capture_source::{
+    ImageCaptureSourceState, OutputCaptureSourceState, ToplevelCaptureSourceState,
+};
+use smithay::wayland::image_copy_capture::ImageCopyCaptureState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::pointer_constraints::PointerConstraintsState;
-use smithay::wayland::presentation::{PresentationState, Refresh};
+use smithay::wayland::presentation::PresentationState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::selection::ext_data_control::DataControlState;
 use smithay::wayland::selection::primary_selection::PrimarySelectionState;
+use smithay::wayland::session_lock::SessionLockManagerState;
+use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shm::ShmState;
 use smithay::wayland::socket::ListeningSocketSource;
 use smithay::wayland::viewporter::ViewporterState;
+use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::{X11Surface, X11Wm};
 use std::collections::{HashMap, HashSet};
@@ -51,7 +74,7 @@ use std::time::{Duration, SystemTime};
 use zestshell_settings_protocol::service::Tell;
 
 const REFRESH: i32 = 60_000;
-const FRAME: Duration = Duration::from_micros(16_667);
+const NESTED: &str = "nested";
 const HEARTBEAT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -77,9 +100,19 @@ pub struct Protocols {
     pub data: DataDeviceState,
     pub primary: PrimarySelectionState,
     pub clipboard: DataControlState,
+    pub capture: ImageCopyCaptureState,
+    pub monitor_sources: OutputCaptureSourceState,
+    pub window_sources: ToplevelCaptureSourceState,
+    pub windows: ForeignToplevelListState,
+    _sources: ImageCaptureSourceState,
     pub dmabuf: DmabufState,
     pub sync: Option<DrmSyncobjState>,
     pub x11: XWaylandShellState,
+    pub panels: WlrLayerShellState,
+    pub lock: SessionLockManagerState,
+    pub idle: IdleNotifierState<State>,
+    pub activation: XdgActivationState,
+    _idle_inhibit: IdleInhibitManagerState,
     _constraints: PointerConstraintsState,
     _relative: RelativePointerManagerState,
     _presentation: PresentationState,
@@ -100,18 +133,27 @@ pub struct State {
     pub keyboard: KeyboardHandle<State>,
     pub pointer: PointerHandle<State>,
     pub popups: PopupManager,
-    pub output: Output,
+    pub monitors: Vec<Monitor>,
+    pub spaces: Vec<Space>,
+    pub(crate) shown_before: HashMap<Name, u32>,
     pub panes: Vec<Pane>,
     pub waiting: Vec<Waiting>,
     pub unmanaged: Vec<X11Surface>,
     pub xwm: Option<X11Wm>,
     pub x11_display: Option<u32>,
     pub cursor: CursorImageStatus,
+    pub(crate) cursors: Cursors,
     pub nested: Option<Nested>,
+    pub(crate) graphics: Option<Graphics>,
+    pub(crate) headless: Option<Headless>,
+    pub(crate) devices: Vec<Device>,
     pub redraw: bool,
     pub config: Config,
     pub(crate) displays: Shared,
     pub(crate) shortcuts: HashMap<Keys, Shortcut>,
+    pub(crate) repeated: HashSet<Keys>,
+    pub(crate) unlocked: HashSet<Keys>,
+    pub(crate) repeating: Option<RegistrationToken>,
     pub(crate) file: Option<PathBuf>,
     pub(crate) tell: Option<Tell>,
     read_at: Option<SystemTime>,
@@ -123,14 +165,22 @@ pub struct State {
     pub(crate) swallowed_buttons: HashSet<u32>,
     pub(crate) hovered: Option<Window>,
     pub(crate) drag: Option<Drag>,
+    pub(crate) captures: Captures,
+    pub(crate) is_dark: bool,
+    has_grip: bool,
+    pub(crate) pointer_at: Point<f64, Logical>,
     pub(crate) device_at: Option<Point<f64, Logical>>,
     pub(crate) unlock_at: Option<(WlSurface, Point<f64, Logical>)>,
     pub(crate) is_pointer_stale: bool,
-    pub(crate) backdrop: SolidColorBuffer,
-    pub(crate) tree: Tree<Window>,
+    pub(crate) focused: Option<Window>,
     pub(crate) recent: Vec<Window>,
+    pub(crate) panel: Option<LayerSurface>,
+    pub(crate) shown_panels: Vec<LayerSurface>,
+    pub(crate) lock: Option<Lock>,
+    pub(crate) awake: Vec<WlSurface>,
     pub(crate) socket: Option<OsString>,
-    frames: u64,
+    pub(crate) picker: Option<Picker>,
+    pub(crate) picks: u64,
 }
 
 impl State {
@@ -154,30 +204,29 @@ impl State {
             )
             .map_err(|error| format!("the keyboard layout: {error}"))?;
         let pointer = seat.add_pointer();
-        let output = Output::new(
-            "nested".into(),
-            PhysicalProperties {
-                size: (0, 0).into(),
-                subpixel: Subpixel::Unknown,
-                make: "zestwm".into(),
-                model: "nested".into(),
-                serial_number: String::new(),
-            },
-        );
-        output.create_global::<Self>(&server);
         let clock = Clock::new();
         let primary = PrimarySelectionState::new::<Self>(&server);
         let protocols = Protocols {
             compositor: CompositorState::new_v6::<Self>(&server),
             shell: XdgShellState::new::<Self>(&server),
-            shm: ShmState::new::<Self>(&server, []),
+            shm: ShmState::new::<Self>(&server, capture::FORMATS),
             seats,
             data: DataDeviceState::new::<Self>(&server),
             clipboard: DataControlState::new::<Self, _>(&server, Some(&primary), |_| true),
+            capture: ImageCopyCaptureState::new::<Self>(&server),
+            monitor_sources: OutputCaptureSourceState::new::<Self>(&server),
+            window_sources: ToplevelCaptureSourceState::new::<Self>(&server),
+            windows: ForeignToplevelListState::new::<Self>(&server),
+            _sources: ImageCaptureSourceState::new(),
             primary,
             dmabuf: DmabufState::new(),
             sync: None,
             x11: XWaylandShellState::new::<Self>(&server),
+            panels: WlrLayerShellState::new::<Self>(&server),
+            lock: SessionLockManagerState::new::<Self, _>(&server, |_| true),
+            idle: IdleNotifierState::new(&server, handle.clone()),
+            activation: XdgActivationState::new::<Self>(&server),
+            _idle_inhibit: IdleInhibitManagerState::new::<Self>(&server),
             _constraints: PointerConstraintsState::new::<Self>(&server),
             _relative: RelativePointerManagerState::new::<Self>(&server),
             _presentation: PresentationState::new::<Self>(&server, clock.id() as u32),
@@ -210,18 +259,27 @@ impl State {
             keyboard,
             pointer,
             popups: PopupManager::default(),
-            output,
+            monitors: Vec::new(),
+            spaces: Vec::new(),
+            shown_before: HashMap::new(),
             panes: Vec::new(),
             waiting: Vec::new(),
             unmanaged: Vec::new(),
             xwm: None,
             x11_display: None,
             cursor: CursorImageStatus::default_named(),
+            cursors: Cursors::default(),
             nested: None,
+            graphics: None,
+            headless: None,
+            devices: Vec::new(),
             redraw: true,
             config,
             displays: Shared::default(),
             shortcuts,
+            repeated: HashSet::new(),
+            unlocked: HashSet::new(),
+            repeating: None,
             file: None,
             tell: None,
             read_at: None,
@@ -233,19 +291,28 @@ impl State {
             swallowed_buttons: HashSet::new(),
             hovered: None,
             drag: None,
+            captures: Captures::default(),
+            is_dark: false,
+            has_grip: false,
+            pointer_at: Point::default(),
             device_at: None,
             unlock_at: None,
             is_pointer_stale: false,
-            backdrop: SolidColorBuffer::default(),
-            tree: Tree::default(),
+            focused: None,
             recent: Vec::new(),
+            panel: None,
+            shown_panels: Vec::new(),
+            lock: None,
+            awake: Vec::new(),
             socket: None,
-            frames: 0,
+            picker: None,
+            picks: 0,
         };
         state
             .handle
             .insert_source(Timer::from_duration(HEARTBEAT), |_, (), state| {
                 state.send_hidden_frames();
+                state.confirm_lock();
                 if state.changed_at() != state.read_at {
                     state.reload();
                 }
@@ -286,6 +353,7 @@ impl State {
     }
 
     pub fn configure(&mut self, config: Config) -> Result<(), String> {
+        let [repeated, unlocked] = config.special_keys()?;
         let shortcuts = config.keys()?;
         let keyboard = self.keyboard.clone();
         if !config.keyboard.has_keymap_of(&self.config.keyboard) {
@@ -294,8 +362,18 @@ impl State {
                 .map_err(|error| format!("the keyboard layout: {error}"))?;
         }
         keyboard.change_repeat_info(config.keyboard.repeat_rate, config.keyboard.repeat_delay);
+        let had = std::mem::replace(&mut self.config, config);
         self.shortcuts = shortcuts;
-        self.config = config;
+        self.repeated = repeated;
+        self.unlocked = unlocked;
+        if had.pointer != self.config.pointer {
+            self.tune_devices();
+            self.redraw = true;
+        }
+        if had.displays != self.config.displays {
+            self.light_monitors();
+            self.light_headless();
+        }
         self.arrange();
         Ok(())
     }
@@ -317,10 +395,11 @@ impl State {
     }
 
     pub fn spawn<S: AsRef<OsStr>>(&self, command: &[S]) {
-        let (Some((program, arguments)), Some(socket)) = (command.split_first(), &self.socket)
-        else {
-            return;
-        };
+        self.command(command).into_iter().for_each(run_alone);
+    }
+
+    pub(crate) fn command<S: AsRef<OsStr>>(&self, command: &[S]) -> Option<Command> {
+        let ((program, arguments), socket) = (command.split_first()?, self.socket.as_ref()?);
         let mut started = Command::new(program);
         started
             .args(arguments)
@@ -328,6 +407,7 @@ impl State {
             .env_remove("WAYLAND_SOCKET")
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
             .env_remove(VARIABLE)
+            .envs(&self.config.environment)
             .stdin(Stdio::null());
         if let Some(control) = &self.control {
             started.env(VARIABLE, &control.path);
@@ -336,29 +416,13 @@ impl State {
             Some(number) => started.env("DISPLAY", format!(":{number}")),
             None => started.env_remove("DISPLAY"),
         };
-        let started = started.spawn();
-        match started {
-            Ok(mut child) => {
-                std::thread::spawn(move || child.wait());
+        if self.graphics.is_some() {
+            started.env("XDG_SESSION_TYPE", "wayland");
+            if std::env::var_os("XDG_CURRENT_DESKTOP").is_none() {
+                started.env("XDG_CURRENT_DESKTOP", "zestwm");
             }
-            Err(error) => eprintln!("zestwm: {}: {error}", program.as_ref().display()),
         }
-    }
-
-    pub fn screen(&self) -> Area {
-        let size = self
-            .output
-            .current_mode()
-            .map(|mode| mode.size)
-            .unwrap_or_default()
-            .to_f64()
-            .to_logical(self.scale())
-            .to_i32_round();
-        Area::from_size(size)
-    }
-
-    pub fn scale(&self) -> f64 {
-        self.output.current_scale().fractional_scale()
+        Some(started)
     }
 
     pub fn resize(&mut self, size: Size<i32, Physical>, scale: f64) {
@@ -366,95 +430,168 @@ impl State {
             size,
             refresh: REFRESH,
         };
-        if let Some(old) = self.output.current_mode()
-            && old != mode
-        {
-            self.output.delete_mode(old);
-        }
-        self.output.change_current_state(
-            Some(mode),
-            Some(Transform::Normal),
-            Some(Scale::Fractional(scale)),
-            Some((0, 0).into()),
-        );
-        self.output.set_preferred(mode);
-        for pane in &self.panes {
-            self.show_on_output(&pane.window);
-        }
-        self.arrange();
+        let area = Area::from_size(size.to_f64().to_logical(scale).to_i32_round());
+        self.set_monitors(vec![Shown::plain(NESTED, mode, scale, area)]);
     }
 
-    pub fn set_scale(&self, surface: &WlSurface) {
-        let scale = self.scale();
+    pub(crate) fn shows_frames(&self) -> bool {
+        self.nested.is_some()
+            || self.headless.is_some()
+            || self.graphics.as_ref().is_some_and(Graphics::is_active)
+    }
+
+    pub(crate) fn set_scale_of(&self, surface: &WlSurface, output: &Output) {
+        let scale = output.current_scale().fractional_scale();
+        let transform = output.current_transform();
         with_states(surface, |states| {
             #[allow(clippy::cast_possible_truncation)]
-            send_surface_state(surface, states, scale.ceil() as i32, Transform::Normal);
+            send_surface_state(surface, states, scale.ceil() as i32, transform);
             with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
         });
     }
 
+    pub fn set_scale(&self, surface: &WlSurface) {
+        let root = root(surface);
+        let panel = self.panel_of(&root).map(|(_, name)| name);
+        let monitor = self
+            .pane_of(&root)
+            .map(|pane| self.monitor_of(pane.space))
+            .or_else(|| self.monitor_named(&panel?))
+            .unwrap_or_else(|| self.active_monitor());
+        self.set_scale_of(surface, &monitor.output);
+    }
+
     pub fn show_on_output(&self, window: &Window) {
+        let Some(pane) = self.pane(window) else {
+            return;
+        };
+        let own = self.monitor_of(pane.space);
         let mut surfaces = Vec::new();
         window.with_surfaces(|surface, _| surfaces.push(surface.clone()));
         for surface in &surfaces {
-            self.output.enter(surface);
-            self.set_scale(surface);
+            for monitor in &self.monitors {
+                if monitor.name == own.name {
+                    monitor.output.enter(surface);
+                } else {
+                    monitor.output.leave(surface);
+                }
+            }
+            self.set_scale_of(surface, &own.output);
         }
     }
 
-    fn send_frame(&self, surface: &WlSurface) {
+    fn send_frame(&self, surface: &WlSurface, output: &Output) {
         send_frames_surface_tree(
             surface,
-            &self.output,
+            output,
             self.clock.now(),
             Some(Duration::ZERO),
-            |_, _| Some(self.output.clone()),
+            |_, _| Some(output.clone()),
         );
     }
 
-    fn send_window_frame(&self, window: &Window) {
-        window.send_frame(
-            &self.output,
-            self.clock.now(),
-            Some(Duration::ZERO),
-            |_, _| Some(self.output.clone()),
-        );
+    fn send_window_frame(&self, window: &Window, output: &Output) {
+        window.send_frame(output, self.clock.now(), Some(Duration::ZERO), |_, _| {
+            Some(output.clone())
+        });
     }
 
-    pub fn send_frames(&self) {
-        for pane in self.front_to_back() {
-            self.send_window_frame(&pane.window);
+    fn panes_on(&self, monitor: &Name) -> impl Iterator<Item = &Pane> {
+        self.front_to_back()
+            .filter(move |pane| self.monitor_of(pane.space).name == *monitor)
+    }
+
+    fn unmanaged_on(&self, monitor: &Name) -> impl Iterator<Item = WlSurface> {
+        self.unmanaged
+            .iter()
+            .filter(move |surface| {
+                let middle = crate::monitors::middle(surface.last_configure());
+                self.monitor_at(middle).name == *monitor
+            })
+            .filter_map(X11Surface::wl_surface)
+    }
+
+    pub(crate) fn send_frames(&self, name: &Name) {
+        let Some(monitor) = self.monitor_named(name) else {
+            return;
+        };
+        let output = &monitor.output;
+        if self.active_monitor().name == *name
+            && let CursorImageStatus::Surface(surface) = &self.cursor
+        {
+            self.send_frame(surface, output);
         }
-        for surface in self.unmanaged.iter().filter_map(X11Surface::wl_surface) {
-            self.send_frame(&surface);
+        if let Some(lock) = &self.lock {
+            if let Some(screen) = lock.screen_on(name) {
+                self.send_frame(screen.wl_surface(), output);
+            }
+            return;
         }
-        if let CursorImageStatus::Surface(surface) = &self.cursor {
-            self.send_frame(surface);
+        for pane in self.panes_on(name) {
+            self.send_window_frame(&pane.window, output);
+        }
+        for surface in self.unmanaged_on(name) {
+            self.send_frame(&surface, output);
+        }
+        for panel in monitor.panels() {
+            panel.send_frame(output, self.clock.now(), Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
         }
     }
 
     fn send_hidden_frames(&self) {
-        for pane in self.panes.iter().filter(|pane| !self.is_visible(pane)) {
-            self.send_window_frame(&pane.window);
+        let is_locked = self.is_locked();
+        for pane in &self.panes {
+            if is_locked || !self.is_visible(pane) {
+                self.send_window_frame(&pane.window, &self.monitor_of(pane.space).output);
+            }
         }
     }
 
-    pub fn presented(&mut self) {
-        let mut feedback = OutputPresentationFeedback::new(&self.output);
-        for pane in self.front_to_back() {
-            pane.window.take_presentation_feedback(
-                &mut feedback,
-                |_, _| Some(self.output.clone()),
-                |_, _| wp_presentation_feedback::Kind::empty(),
-            );
+    pub(crate) fn take_feedback(
+        &self,
+        name: &Name,
+        states: &RenderElementStates,
+    ) -> Option<OutputPresentationFeedback> {
+        let monitor = self.monitor_named(name)?;
+        let mut feedback = OutputPresentationFeedback::new(&monitor.output);
+        let own = |_: &WlSurface, _: &_| Some(monitor.output.clone());
+        let flags = |surface: &WlSurface, _: &_| {
+            surface_presentation_feedback_flags_from_states(surface, None, states)
+        };
+        for pane in self.panes_on(name) {
+            pane.window
+                .take_presentation_feedback(&mut feedback, own, flags);
         }
-        self.frames += 1;
-        feedback.presented(
-            self.clock.now(),
-            Refresh::fixed(FRAME),
-            self.frames,
-            wp_presentation_feedback::Kind::empty(),
-        );
+        for surface in self.unmanaged_on(name) {
+            take_presentation_feedback_surface_tree(&surface, &mut feedback, own, flags);
+        }
+        for panel in monitor.panels() {
+            panel.take_presentation_feedback(&mut feedback, own, flags);
+        }
+        Some(feedback)
+    }
+
+    pub(crate) fn redraw_monitor(&mut self, name: &str) {
+        if let Some(monitor) = self.monitor_mut(name) {
+            monitor.redraw = true;
+        }
+    }
+
+    pub(crate) fn redraw_for(&mut self, root: &WlSurface) {
+        let Some(pane) = self.pane_of(root) else {
+            self.redraw = true;
+            return;
+        };
+        if !self.is_visible(pane) {
+            return;
+        }
+        let own = self.monitor_of(pane.space).name.clone();
+        let area = pane.area;
+        for monitor in &mut self.monitors {
+            monitor.redraw |= monitor.name == own || monitor.area.overlaps(area);
+        }
     }
 
     pub fn refresh(&mut self) {
@@ -466,21 +603,69 @@ impl State {
             self.refresh_pointer();
         }
         self.tell_listeners();
+        if std::mem::take(&mut self.redraw) {
+            for monitor in &mut self.monitors {
+                monitor.redraw = true;
+            }
+        }
+        if let Some(nested) = &self.nested {
+            if self.monitors.iter().any(|monitor| monitor.redraw) {
+                nested.ask_for_redraw();
+            }
+        } else {
+            self.draw_monitors();
+            self.draw_headless();
+        }
+        self.take_captures();
         if let Err(error) = self.display.flush_clients() {
             eprintln!("zestwm: {error}");
         }
-        if self.redraw
-            && let Some(nested) = &self.nested
-        {
-            nested.ask_for_redraw();
+    }
+
+    pub(crate) fn show_cursor(&self) {
+        if let Some(nested) = &self.nested {
+            let hidden = CursorImageStatus::Hidden;
+            let is_picking = self.picker.is_some();
+            nested.show_cursor(if is_picking { &hidden } else { &self.cursor });
+        }
+    }
+
+    pub(crate) fn redraw_pointer(&mut self) {
+        let at = self.pointer_at;
+        for monitor in &mut self.monitors {
+            monitor.redraw |= monitor.is_near(at);
+        }
+    }
+
+    pub(crate) fn show_grip(&mut self, edges: Option<Edges>) {
+        let icon = edges.map(|edges| match (edges.x, edges.y) {
+            (0, 0) => CursorIcon::Grabbing,
+            (_, 0) => CursorIcon::EwResize,
+            (0, _) => CursorIcon::NsResize,
+            (x, y) if x == y => CursorIcon::NwseResize,
+            _ => CursorIcon::NeswResize,
+        });
+        if icon.is_some() || self.has_grip {
+            self.has_grip = icon.is_some();
+            let wanted = CursorImageStatus::Named(icon.unwrap_or(CursorIcon::Default));
+            let is_free = self.pointer.current_focus().is_none();
+            if self.cursor != wanted && (icon.is_some() || is_free) {
+                self.set_cursor(wanted);
+            }
         }
     }
 
     pub fn set_cursor(&mut self, image: CursorImageStatus) {
-        if let Some(nested) = &self.nested {
-            nested.show_cursor(&image);
-        }
         self.cursor = image;
-        self.redraw = true;
+        self.show_cursor();
+        self.redraw_pointer();
     }
+}
+
+pub(crate) fn root(surface: &WlSurface) -> WlSurface {
+    let mut root = surface.clone();
+    while let Some(parent) = get_parent(&root) {
+        root = parent;
+    }
+    root
 }

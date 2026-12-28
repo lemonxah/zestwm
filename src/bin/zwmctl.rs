@@ -1,9 +1,9 @@
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Lines, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use zestwm::control::{VARIABLE, folder};
 
 const USAGE: &str = "\
@@ -16,14 +16,23 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   clients                       Windows
   configerrors                  Mistakes in the settings file
   cursorpos                     Place of the pointer
-  events                        Print changes of windows until it is stopped
+  events                        Print changes of windows, workspaces and screens
+                                until it is stopped
   getoption ID                  One setting
   instances                     Sessions of zestwm that run
   keyword ID VALUE              Change a setting until the next reload
+  locked                        Whether the screen is locked
   monitors                      Screens
   options                       All settings
+  pick [FORMAT] [copy]          Pick a colour from the screen and print it.
+                                FORMAT is hex, rgb, hsl, hsv or cmyk
   reload                        Read the settings file again
+  screenshot FILE [MONITOR]     Write a PNG picture of a screen. Without MONITOR,
+                                the one with the pointer is used
+  share                         Choose a window or a screen with the mouse and
+                                print it for xdg-desktop-portal-wlr. Needs slurp
   version                       Version of zestwm
+  workspaces                    Workspaces with windows or on a screen
 
   dispatch close [WINDOW]       Close a window
   dispatch exec COMMAND         Start a program
@@ -31,18 +40,37 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   dispatch float [WINDOW]       Floating on or off
   dispatch focus WINDOW         Go to a window
   dispatch focus-left           Go to the next window. Also -right, -up, -down
+  dispatch focus-monitor NAME   Go to a screen
   dispatch fullscreen [WINDOW]  Fullscreen on or off
   dispatch move WINDOW X Y      Move a floating window
+  dispatch move-left            Move the window with focus. Also -right, -up, -down
+  dispatch move-to-workspace NUMBER [WINDOW]
+                                Move a window to a workspace
+  dispatch pick-colour          Pick a colour and copy it
   dispatch resize WINDOW W H    Resize a floating window
+  dispatch screens on|off       Turn the screens on or off. A key or the mouse
+                                turns them on again
   dispatch terminal             Open a terminal
+  dispatch workspace NUMBER     Go to a workspace
+
+  input point X Y               Put the pointer at a place
+  input push X Y                Move the pointer
+  input click BUTTON            Also press and release. BUTTON is left, right
+                                or middle
+  input scroll STEPS            Turn the wheel
+  input key KEYS                Strike a key, such as Super+Return
+  input type TEXT               Type letters
 
 WINDOW is the id from clients. Without it, the window with focus is used.
+input works in a session started with zestwm --headless.
 
   -j, --json            Print JSON
   -q, --quiet           Print mistakes only
   -i, --instance NAME   Use this session, from instances
       --batch COMMANDS  Run several commands, with ; between them
   -h, --help            Show this text";
+
+type Answers = Lines<BufReader<UnixStream>>;
 
 #[derive(Default)]
 struct Options {
@@ -134,14 +162,13 @@ fn show(value: &Value, options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-fn run(words: &[String], options: &Options) -> Result<(), String> {
-    if words == ["instances"] {
-        let known = instances().into_iter().map(|(name, _)| name).collect();
-        return show(&known, options);
-    }
-    let failed = |error: std::io::Error| format!("no answer from zestwm: {error}");
+fn failed(error: std::io::Error) -> String {
+    format!("no answer from zestwm: {error}")
+}
+
+fn ask(words: &Value, options: &Options) -> Result<(Value, Answers), String> {
     let mut stream = UnixStream::connect(socket(options)?).map_err(failed)?;
-    writeln!(stream, "{}", json!(words)).map_err(failed)?;
+    writeln!(stream, "{words}").map_err(failed)?;
     let mut lines = BufReader::new(stream).lines();
     let answer = lines
         .next()
@@ -151,8 +178,54 @@ fn run(words: &[String], options: &Options) -> Result<(), String> {
     if let Some(error) = answer["error"].as_str() {
         return Err(error.to_owned());
     }
+    Ok((answer["ok"].clone(), lines))
+}
+
+fn places(told: &Value, kind: &str, id: &str) -> String {
+    let line = |one: &Value| {
+        let number = |name: &str| one[name].as_i64();
+        let (x, y) = (number("x")?, number("y")?);
+        let (width, height) = (number("width")?, number("height")?);
+        let id = one[id].as_str()?;
+        Some(format!("{x},{y} {width}x{height} {kind}: {id}\n"))
+    };
+    let is_shown = |one: &&Value| one["visible"] != false && one["on"] != false;
+    let told = told.as_array().into_iter().flatten().filter(is_shown);
+    told.filter_map(line).collect()
+}
+
+fn share(options: &Options) -> Result<(), String> {
+    let (screens, _) = ask(&json!(["monitors"]), options)?;
+    let (windows, _) = ask(&json!(["clients"]), options)?;
+    let known = places(&screens, "Monitor", "name") + &places(&windows, "Window", "identifier");
+    let problem = |error: std::io::Error| format!("slurp: {error}");
+    let mut chooser = Command::new("slurp")
+        .args(["-r", "-f", "%l"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(problem)?;
+    if let Some(mut stdin) = chooser.stdin.take() {
+        stdin.write_all(known.as_bytes()).map_err(problem)?;
+    }
+    let chosen = chooser.wait_with_output().map_err(problem)?;
+    if !chosen.status.success() {
+        return Err("nothing was chosen".into());
+    }
+    say(String::from_utf8_lossy(&chosen.stdout).trim_end()).map(|_| ())
+}
+
+fn run(words: &[String], options: &Options) -> Result<(), String> {
+    if words == ["instances"] {
+        let known = instances().into_iter().map(|(name, _)| name).collect();
+        return show(&known, options);
+    }
+    if words == ["share"] {
+        return share(options);
+    }
+    let (answer, lines) = ask(&json!(words), options)?;
     if words != ["events"] {
-        return show(&answer["ok"], options);
+        return show(&answer, options);
     }
     for line in lines {
         if !say(&line.map_err(failed)?)? {

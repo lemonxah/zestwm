@@ -1,6 +1,6 @@
 use crate::state::State;
 use smithay::backend::input::{InputTime, KeyState};
-use smithay::desktop::{PopupKind, Window, WindowSurface};
+use smithay::desktop::{LayerSurface, PopupKind, Window, WindowSurface};
 use smithay::input::Seat;
 use smithay::input::keyboard::{KeyboardTarget, KeysymHandle, ModifiersState};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -15,6 +15,8 @@ pub enum Focus {
     Window(Window),
     Popup(PopupKind),
     Unmanaged(X11Surface),
+    Panel(LayerSurface),
+    Lock(WlSurface),
 }
 
 impl Focus {
@@ -26,6 +28,8 @@ impl Focus {
             },
             Self::Popup(popup) => popup.wl_surface(),
             Self::Unmanaged(surface) => surface,
+            Self::Panel(panel) => panel.wl_surface(),
+            Self::Lock(surface) => surface,
         }
     }
 }
@@ -36,6 +40,8 @@ impl IsAlive for Focus {
             Self::Window(window) => window.alive(),
             Self::Popup(popup) => popup.alive(),
             Self::Unmanaged(surface) => surface.alive(),
+            Self::Panel(panel) => panel.alive(),
+            Self::Lock(surface) => surface.alive(),
         }
     }
 }
@@ -52,6 +58,8 @@ impl WaylandFocus for Focus {
             Self::Window(window) => window.wl_surface(),
             Self::Popup(popup) => Some(Cow::Borrowed(popup.wl_surface())),
             Self::Unmanaged(surface) => surface.wl_surface().map(Cow::Owned),
+            Self::Panel(panel) => Some(Cow::Borrowed(panel.wl_surface())),
+            Self::Lock(surface) => Some(Cow::Borrowed(surface)),
         }
     }
 }

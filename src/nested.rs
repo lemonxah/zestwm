@@ -1,35 +1,37 @@
+use crate::buffers::Buffers;
+use crate::lens::font;
+use crate::monitors::Name;
+use crate::render::BACKGROUND;
 use crate::state::State;
 use crate::text;
 use crate::{config, control};
 use smithay::backend::SwapBuffersError;
 use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::drm::DrmDeviceFd;
-use smithay::backend::egl::EGLDevice;
 use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::damage::{Error as DamageError, OutputDamageTracker};
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::calloop::{EventLoop, LoopSignal};
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
 use smithay::reexports::wayland_server::Display;
 use smithay::reexports::winit::cursor::Cursor;
 use smithay::reexports::winit::dpi::LogicalSize;
 use smithay::reexports::winit::platform::wayland::WindowAttributesWayland;
 use smithay::reexports::winit::window::WindowAttributes;
-use smithay::utils::{DeviceFd, Physical, Size, Transform};
-use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
-use smithay::wayland::drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd};
+use smithay::utils::{Physical, Size, Transform};
+use smithay::wayland::presentation::Refresh;
 use std::ffi::OsString;
-use std::fs::File;
-use std::os::fd::OwnedFd;
+use std::time::Duration;
 
 const NAME: &str = "zestwm";
 const SIZE: LogicalSize<f64> = LogicalSize::new(1280.0, 800.0);
-const BACKGROUND: [f32; 4] = [0.02, 0.063, 0.075, 1.0];
+const FRAME: Duration = Duration::from_micros(16_667);
 
 pub struct Nested {
     window: WinitGraphicsBackend<GlesRenderer>,
     tracker: OutputDamageTracker,
+    frames: u64,
 }
 
 fn tracker(size: Size<i32, Physical>, scale: f64) -> OutputDamageTracker {
@@ -53,18 +55,33 @@ impl Nested {
         self.window.renderer().import_dmabuf(dmabuf, None).is_ok()
     }
 
-    fn draw(&mut self, state: &State) -> Result<(), String> {
-        let elements = state.elements(self.window.renderer());
-        {
+    pub(crate) fn renderer(&mut self) -> &mut GlesRenderer {
+        self.window.renderer()
+    }
+
+    fn draw(&mut self, state: &mut State, name: &Name) -> Result<(), String> {
+        state.photograph_for_picker(self.window.renderer(), name);
+        let Some(monitor) = state.monitor_named(name) else {
+            return Ok(());
+        };
+        let elements = state.elements(self.window.renderer(), monitor);
+        let states = {
             let (renderer, mut target) = self.window.bind().map_err(text)?;
             self.tracker
                 .render_output(renderer, &mut target, 0, &elements, BACKGROUND)
                 .map_err(|error| match error {
                     DamageError::Rendering(error) => SwapBuffersError::from(error).to_string(),
                     error => error.to_string(),
-                })?;
+                })?
+                .states
+        };
+        self.window.submit(None).map_err(text)?;
+        if let Some(mut feedback) = state.take_feedback(name, &states) {
+            self.frames += 1;
+            let refresh = Refresh::fixed(FRAME);
+            feedback.presented(state.clock.now(), refresh, self.frames, Kind::empty());
         }
-        self.window.submit(None).map_err(text)
+        Ok(())
     }
 }
 
@@ -78,44 +95,17 @@ impl Drop for Host {
 
 impl State {
     fn draw(&mut self) {
-        self.redraw = false;
         let Some(mut nested) = self.nested.take() else {
             return;
         };
-        if let Err(error) = nested.draw(self) {
+        let name = self.monitors[0].name.clone();
+        self.monitors[0].redraw = false;
+        if let Err(error) = nested.draw(self, &name) {
             eprintln!("zestwm: {error}");
         }
         self.nested = Some(nested);
-        self.presented();
-        self.send_frames();
-    }
-
-    fn offer_gpu_buffers(&mut self) -> Result<(), String> {
-        let Some(nested) = &mut self.nested else {
-            return Ok(());
-        };
-        let renderer = nested.window.renderer();
-        let formats = renderer.dmabuf_formats();
-        let node = EGLDevice::device_for_display(renderer.egl_context().display())
-            .ok()
-            .and_then(|device| device.try_get_render_node().ok().flatten());
-        let server = self.display.clone();
-        let dmabuf = &mut self.protocols.dmabuf;
-        if let Some(node) = node {
-            let feedback = DmabufFeedbackBuilder::new(node.dev_id(), formats)
-                .build()
-                .map_err(text)?;
-            dmabuf.create_global_with_default_feedback::<Self>(&server, &feedback);
-            self.protocols.sync = node
-                .dev_path()
-                .and_then(|path| File::options().read(true).write(true).open(path).ok())
-                .map(|file| DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file))))
-                .filter(supports_syncobj_eventfd)
-                .map(|device| DrmSyncobjState::new::<Self>(&server, device));
-        } else {
-            dmabuf.create_global::<Self>(&server, formats);
-        }
-        Ok(())
+        self.is_drawn(&name);
+        self.send_frames(&name);
     }
 
     fn handle_window(&mut self, event: WinitEvent) {
@@ -149,11 +139,14 @@ pub fn run(command: Vec<OsString>) -> Result<(), String> {
     let display: Display<State> = Display::new().map_err(text)?;
     let (size, scale) = (window.window_size(), window.scale_factor());
     let mut state = State::new(&events, display, size, scale)?;
-    state.nested = Some(Nested {
+    let mut nested = Nested {
         window,
         tracker: tracker(size, scale),
-    });
-    state.offer_gpu_buffers()?;
+        frames: 0,
+    };
+    let buffers = Buffers::of(nested.renderer());
+    state.nested = Some(nested);
+    state.offer_buffers(buffers)?;
     state.listen()?;
     if let (Some(folder), Some(display)) = (control::folder(), state.socket.clone()) {
         state.offer_control(&folder, &display)?;
@@ -168,5 +161,6 @@ pub fn run(command: Vec<OsString>) -> Result<(), String> {
         })
         .map_err(text)?;
     state.start_x11(command);
+    std::thread::spawn(font);
     events.run(None, &mut state, State::refresh).map_err(text)
 }

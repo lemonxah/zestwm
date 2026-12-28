@@ -1,378 +1,19 @@
-use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
+use crate::client::{
+    App, Desk, GAP, LEFT_BUTTON, RIGHT_BUTTON, SCREEN, ask, inside, whole_screen, window_of,
+};
 use serde_json::Value;
-use smithay::backend::input::{ButtonState, InputTime};
-use smithay::desktop::Window;
-use smithay::reexports::calloop::EventLoop;
-use smithay::reexports::wayland_server::Display;
-use smithay::utils::{Logical, Point};
+use smithay::backend::input::{ButtonState, InputTime, KeyState};
+use smithay::utils::Point;
 use std::ffi::OsStr;
 use std::io::{Read, Write};
-use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
-use std::time::Duration;
-use wayland_client::protocol::wl_buffer::WlBuffer;
-use wayland_client::protocol::wl_compositor::WlCompositor;
-use wayland_client::protocol::wl_pointer::{self, WlPointer};
-use wayland_client::protocol::wl_registry::{self, WlRegistry};
-use wayland_client::protocol::wl_seat::WlSeat;
-use wayland_client::protocol::wl_shm::{Format, WlShm};
-use wayland_client::protocol::wl_shm_pool::WlShmPool;
-use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
-use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_v1::{
-    self, ZwpLockedPointerV1,
-};
-use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{
-    Lifetime, ZwpPointerConstraintsV1,
-};
-use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1;
-use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::{
-    self, ZwpRelativePointerV1,
-};
-use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
-use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
-use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+use std::time::{Duration, Instant};
+use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::Lifetime;
 use zestwm::config::Config;
-use zestwm::state::{Client, State};
+use zestwm::lens::Image;
+use zestwm::picker::{self, Picker, Wish};
 use zestwm::tree::{Area, Direction};
 use zestwm::windows::Mode;
-
-const SCREEN: (i32, i32) = (1000, 800);
-const GAP: i32 = 12;
-const BORDER: i32 = 2;
-const LEFT_BUTTON: u32 = 0x110;
-const RIGHT_BUTTON: u32 = 0x111;
-
-struct Desk {
-    events: EventLoop<'static, State>,
-    state: State,
-}
-
-#[derive(Default)]
-struct Seen {
-    globals: Vec<(u32, String, u32)>,
-    sizes: Vec<(i32, i32)>,
-    is_fullscreen: Vec<bool>,
-    is_configured: Vec<bool>,
-    is_locked: bool,
-    moves: Vec<(f64, f64)>,
-    places: Vec<(f64, f64)>,
-}
-
-struct App {
-    connection: Connection,
-    queue: EventQueue<Seen>,
-    seen: Seen,
-    compositor: WlCompositor,
-    shell: XdgWmBase,
-    shm: WlShm,
-    pointer: WlPointer,
-    constraints: ZwpPointerConstraintsV1,
-}
-
-struct Opened {
-    id: usize,
-    surface: WlSurface,
-    role: XdgSurface,
-    toplevel: XdgToplevel,
-}
-
-impl Desk {
-    fn new() -> Self {
-        let events = EventLoop::try_new().unwrap();
-        let display = Display::new().unwrap();
-        let state = State::new(&events, display, SCREEN.into(), 1.0).unwrap();
-        Self { events, state }
-    }
-
-    fn turn(&mut self) {
-        self.events
-            .dispatch(Some(Duration::ZERO), &mut self.state)
-            .unwrap();
-        self.state.refresh();
-    }
-
-    fn focused(&self) -> Window {
-        self.state.focused().unwrap().clone()
-    }
-
-    fn area(&self, window: &Window) -> Area {
-        self.state.pane(window).unwrap().area
-    }
-
-    fn mode(&self, window: &Window) -> Mode {
-        self.state.pane(window).unwrap().mode
-    }
-
-    fn is_fullscreen(&self, window: &Window) -> bool {
-        self.state.pane(window).unwrap().is_fullscreen
-    }
-
-    fn is_visible(&self, window: &Window) -> bool {
-        self.state.is_visible(self.state.pane(window).unwrap())
-    }
-
-    fn point(&mut self, x: f64, y: f64) {
-        self.state.point((x, y).into(), InputTime::now());
-    }
-
-    fn at(&self) -> Point<f64, Logical> {
-        self.state.pointer.current_location()
-    }
-}
-
-impl App {
-    fn new(desk: &mut Desk) -> Self {
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        desk.state
-            .display
-            .insert_client(theirs, Arc::new(Client::default()))
-            .unwrap();
-        let connection = Connection::from_socket(ours).unwrap();
-        let mut queue = connection.new_event_queue();
-        let own = queue.handle();
-        let registry = connection.display().get_registry(&own, ());
-        let mut seen = Seen::default();
-        settle(desk, &connection, &mut queue, &mut seen);
-        let find = |wanted: &str| {
-            let (name, _, version) = seen
-                .globals
-                .iter()
-                .find(|(_, interface, _)| interface == wanted)
-                .unwrap();
-            (*name, *version)
-        };
-        let seat: WlSeat = registry.bind(find("wl_seat").0, 5, &own, ());
-        let relative: ZwpRelativePointerManagerV1 =
-            registry.bind(find("zwp_relative_pointer_manager_v1").0, 1, &own, ());
-        let pointer = seat.get_pointer(&own, ());
-        relative.get_relative_pointer(&pointer, &own, ());
-        let mut app = Self {
-            compositor: registry.bind(find("wl_compositor").0, 5, &own, ()),
-            shell: registry.bind(find("xdg_wm_base").0, 5, &own, ()),
-            shm: registry.bind(find("wl_shm").0, 1, &own, ()),
-            constraints: registry.bind(find("zwp_pointer_constraints_v1").0, 1, &own, ()),
-            pointer,
-            connection,
-            queue,
-            seen,
-        };
-        app.settle(desk);
-        app
-    }
-
-    fn settle(&mut self, desk: &mut Desk) {
-        settle(desk, &self.connection, &mut self.queue, &mut self.seen);
-    }
-
-    fn buffer(&self, (width, height): (i32, i32)) -> WlBuffer {
-        let own = self.queue.handle();
-        let length = width * height * 4;
-        let file = memfd_create("picture", MemfdFlags::CLOEXEC).unwrap();
-        ftruncate(&file, length.try_into().unwrap()).unwrap();
-        let pool = self.shm.create_pool(file.as_fd(), length, &own, ());
-        pool.create_buffer(0, width, height, width * 4, Format::Xrgb8888, &own, ())
-    }
-
-    fn introduce(&mut self, desk: &mut Desk, prepare: impl FnOnce(&XdgToplevel)) -> Opened {
-        let own = self.queue.handle();
-        let id = self.seen.sizes.len();
-        self.seen.sizes.push((-1, -1));
-        self.seen.is_fullscreen.push(false);
-        self.seen.is_configured.push(false);
-        let surface = self.compositor.create_surface(&own, ());
-        let role = self.shell.get_xdg_surface(&surface, &own, id);
-        let toplevel = role.get_toplevel(&own, id);
-        prepare(&toplevel);
-        surface.commit();
-        self.settle(desk);
-        assert!(self.seen.is_configured[id]);
-        Opened {
-            id,
-            surface,
-            role,
-            toplevel,
-        }
-    }
-
-    fn draw(&mut self, desk: &mut Desk, opened: &Opened, size: (i32, i32)) {
-        opened.role.set_window_geometry(0, 0, size.0, size.1);
-        opened.surface.attach(Some(&self.buffer(size)), 0, 0);
-        opened.surface.damage_buffer(0, 0, size.0, size.1);
-        opened.surface.commit();
-        self.settle(desk);
-    }
-
-    fn redraw(&mut self, desk: &mut Desk, opened: &Opened) {
-        let size = self.seen.sizes[opened.id];
-        self.draw(desk, opened, size);
-    }
-
-    fn open(&mut self, desk: &mut Desk) -> (Opened, Window) {
-        let opened = self.introduce(desk, |_| {});
-        self.redraw(desk, &opened);
-        let window = window_of(desk);
-        (opened, window)
-    }
-}
-
-fn window_of(desk: &Desk) -> Window {
-    desk.state.panes.last().unwrap().window.clone()
-}
-
-fn settle(desk: &mut Desk, connection: &Connection, queue: &mut EventQueue<Seen>, seen: &mut Seen) {
-    for _ in 0..6 {
-        connection.flush().unwrap();
-        desk.turn();
-        if let Some(guard) = connection.prepare_read() {
-            let _ = guard.read();
-        }
-        queue.dispatch_pending(seen).unwrap();
-    }
-}
-
-fn inside(area: Area) -> (i32, i32) {
-    (area.size.w - 2 * BORDER, area.size.h - 2 * BORDER)
-}
-
-fn whole_screen() -> Area {
-    Area::from_size(SCREEN.into())
-}
-
-impl Dispatch<WlRegistry, ()> for Seen {
-    fn event(
-        seen: &mut Self,
-        _: &WlRegistry,
-        event: wl_registry::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_registry::Event::Global {
-            name,
-            interface,
-            version,
-        } = event
-        {
-            seen.globals.push((name, interface, version));
-        }
-    }
-}
-
-impl Dispatch<XdgWmBase, ()> for Seen {
-    fn event(
-        _: &mut Self,
-        shell: &XdgWmBase,
-        event: xdg_wm_base::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let xdg_wm_base::Event::Ping { serial } = event {
-            shell.pong(serial);
-        }
-    }
-}
-
-impl Dispatch<XdgSurface, usize> for Seen {
-    fn event(
-        seen: &mut Self,
-        role: &XdgSurface,
-        event: xdg_surface::Event,
-        id: &usize,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let xdg_surface::Event::Configure { serial } = event {
-            role.ack_configure(serial);
-            seen.is_configured[*id] = true;
-        }
-    }
-}
-
-impl Dispatch<XdgToplevel, usize> for Seen {
-    fn event(
-        seen: &mut Self,
-        _: &XdgToplevel,
-        event: xdg_toplevel::Event,
-        id: &usize,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let xdg_toplevel::Event::Configure {
-            width,
-            height,
-            states,
-        } = event
-        {
-            seen.sizes[*id] = (width, height);
-            seen.is_fullscreen[*id] = states
-                .as_chunks()
-                .0
-                .iter()
-                .map(|state| u32::from_ne_bytes(*state))
-                .any(|state| state == u32::from(xdg_toplevel::State::Fullscreen));
-        }
-    }
-}
-
-impl Dispatch<WlPointer, ()> for Seen {
-    fn event(
-        seen: &mut Self,
-        _: &WlPointer,
-        event: wl_pointer::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wl_pointer::Event::Motion {
-            surface_x,
-            surface_y,
-            ..
-        } = event
-        {
-            seen.places.push((surface_x, surface_y));
-        }
-    }
-}
-
-impl Dispatch<ZwpRelativePointerV1, ()> for Seen {
-    fn event(
-        seen: &mut Self,
-        _: &ZwpRelativePointerV1,
-        event: zwp_relative_pointer_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
-            seen.moves.push((dx, dy));
-        }
-    }
-}
-
-impl Dispatch<ZwpLockedPointerV1, ()> for Seen {
-    fn event(
-        seen: &mut Self,
-        _: &ZwpLockedPointerV1,
-        event: zwp_locked_pointer_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        seen.is_locked = matches!(event, zwp_locked_pointer_v1::Event::Locked);
-    }
-}
-
-delegate_noop!(Seen: ignore WlCompositor);
-delegate_noop!(Seen: ignore WlSurface);
-delegate_noop!(Seen: ignore WlShm);
-delegate_noop!(Seen: ignore WlShmPool);
-delegate_noop!(Seen: ignore WlBuffer);
-delegate_noop!(Seen: ignore WlSeat);
-delegate_noop!(Seen: ignore ZwpPointerConstraintsV1);
-delegate_noop!(Seen: ignore ZwpRelativePointerManagerV1);
 
 #[test]
 fn windows_share_the_screen_and_are_told_their_size_first() {
@@ -630,11 +271,6 @@ fn new_settings_are_used_at_once() {
     assert_eq!(desk.focused(), focused);
 }
 
-fn ask(desk: &mut Desk, words: &str) -> Result<Value, String> {
-    let words: Vec<String> = words.split(' ').map(str::to_owned).collect();
-    desk.state.answer(&words)
-}
-
 #[test]
 fn zwmctl_lists_and_controls_windows() {
     let mut desk = Desk::new();
@@ -728,4 +364,261 @@ fn the_socket_has_the_name_of_the_display_and_tells_the_version() {
     drop(desk);
     assert!(!path.exists());
     std::fs::remove_dir(&folder).unwrap();
+}
+
+fn freeze(desk: &mut Desk) {
+    let pixels = (0..SCREEN.1)
+        .flat_map(|y| (0..SCREEN.0).map(move |x| [(x / 4) as u8, (y / 4) as u8, 9, 255]))
+        .flatten()
+        .collect();
+    desk.state
+        .freeze(Image::new(SCREEN.into(), pixels).unwrap(), None);
+}
+
+fn is_picking(desk: &Desk) -> bool {
+    desk.state.picker().is_some_and(Picker::is_frozen)
+}
+
+fn tap(desk: &mut Desk, code: u32) {
+    for state in [KeyState::Pressed, KeyState::Released] {
+        desk.state.key(code.into(), state, InputTime::now());
+    }
+}
+
+fn asker(folder: &std::path::Path, desk: &mut Desk, words: &str) -> UnixStream {
+    if !folder.exists() {
+        desk.state
+            .offer_control(folder, OsStr::new("wayland-9"))
+            .unwrap();
+    }
+    let mut stream = UnixStream::connect(folder.join("wayland-9.sock")).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    writeln!(stream, "{words}").unwrap();
+    for _ in 0..4 {
+        desk.turn();
+    }
+    stream
+}
+
+fn answer(mut stream: &UnixStream) -> String {
+    let mut said = [0; 200];
+    let count = stream.read(&mut said).unwrap();
+    String::from_utf8(said[..count].to_vec()).unwrap()
+}
+
+const ESCAPE: u32 = 9;
+const RIGHT: u32 = 114;
+const RETURN: u32 = 36;
+
+#[test]
+fn a_colour_is_picked_with_a_click_that_no_window_gets() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    app.open(&mut desk);
+    desk.point(400.0, 200.0);
+    app.settle(&mut desk);
+    let places = app.seen.places.len();
+    let wish = Wish {
+        format: picker::Format::Hex,
+        copies: true,
+    };
+    desk.state.pick(wish, None).unwrap();
+    assert!(desk.state.pick(wish, None).is_err());
+    desk.state
+        .press(LEFT_BUTTON, ButtonState::Pressed, InputTime::now());
+    desk.state
+        .press(LEFT_BUTTON, ButtonState::Released, InputTime::now());
+    assert!(desk.state.picker().is_some());
+    freeze(&mut desk);
+    assert!(is_picking(&desk));
+    desk.point(600.0, 240.0);
+    app.settle(&mut desk);
+    assert_eq!(app.seen.places.len(), places);
+    assert_eq!(desk.at(), (400.0, 200.0).into());
+    let drawn = desk.state.picker().unwrap().draw(200, 1.0).unwrap();
+    let middle = Point::from((drawn.lens.1.size.w / 2, drawn.lens.1.size.h / 2));
+    assert_eq!(drawn.lens.1.colour(middle), Some([150, 60, 9]));
+    assert_eq!(drawn.lens.0 + middle, (600, 240).into());
+    desk.state
+        .press(LEFT_BUTTON, ButtonState::Pressed, InputTime::now());
+    desk.state
+        .press(LEFT_BUTTON, ButtonState::Released, InputTime::now());
+    assert!(desk.state.picker().is_none());
+    assert_eq!(desk.at(), (600.0, 240.0).into());
+    app.settle(&mut desk);
+    assert!(app.seen.places.len() > places);
+}
+
+#[test]
+fn a_colour_is_picked_with_the_keyboard() {
+    let folder = std::env::temp_dir().join(format!("zestwm-pick-keys-{}", std::process::id()));
+    let mut desk = Desk::new();
+    let asked = asker(&folder, &mut desk, "[\"pick\", \"rgb\"]");
+    freeze(&mut desk);
+    desk.point(400.0, 200.0);
+    for _ in 0..4 {
+        tap(&mut desk, RIGHT);
+    }
+    tap(&mut desk, RETURN);
+    assert_eq!(answer(&asked), "{\"ok\":\"rgb(101, 50, 9)\"}\n");
+    assert!(desk.state.picker().is_none());
+
+    let asked = asker(&folder, &mut desk, "[\"pick\"]");
+    freeze(&mut desk);
+    let second = asker(&folder, &mut desk, "[\"pick\"]");
+    assert!(answer(&second).contains("being picked already"));
+    tap(&mut desk, ESCAPE);
+    assert_eq!(answer(&asked), "{\"error\":\"no colour was picked\"}\n");
+    let wrong = asker(&folder, &mut desk, "[\"pick\", \"lab\"]");
+    assert!(answer(&wrong).contains("lab is not"));
+    assert!(desk.state.picker().is_none());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn picking_ends_when_zwmctl_goes_away() {
+    let folder = std::env::temp_dir().join(format!("zestwm-pick-gone-{}", std::process::id()));
+    let mut desk = Desk::new();
+    let first = asker(&folder, &mut desk, "[\"pick\"]");
+    freeze(&mut desk);
+    tap(&mut desk, RETURN);
+    let second = asker(&folder, &mut desk, "[\"pick\"]");
+    drop(first);
+    for _ in 0..4 {
+        desk.turn();
+    }
+    assert!(desk.state.picker().is_some());
+    drop(second);
+    let started = Instant::now();
+    while desk.state.picker().is_some() && started.elapsed() < Duration::from_secs(5) {
+        desk.turn();
+    }
+    assert!(desk.state.picker().is_none());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+fn drag(desk: &mut Desk, button: u32, from: (f64, f64), to: (f64, f64)) {
+    desk.point(from.0, from.1);
+    desk.state
+        .press(button, ButtonState::Pressed, InputTime::now());
+    desk.point(to.0, to.1);
+    desk.state
+        .press(button, ButtonState::Released, InputTime::now());
+}
+
+#[test]
+fn dragging_the_border_changes_the_size_of_both_windows() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (one, first) = app.open(&mut desk);
+    let (_, second) = app.open(&mut desk);
+    let (left, right) = (desk.area(&first), desk.area(&second));
+    let between = f64::from(left.loc.x + left.size.w + GAP / 2);
+    drag(
+        &mut desk,
+        LEFT_BUTTON,
+        (between, 400.0),
+        (between + 100.0, 420.0),
+    );
+    app.settle(&mut desk);
+    assert_eq!(
+        desk.area(&first).size,
+        (left.size.w + 100, left.size.h).into()
+    );
+    assert_eq!(
+        desk.area(&second).size,
+        (right.size.w - 100, right.size.h).into()
+    );
+    assert_eq!(app.seen.sizes[one.id], inside(desk.area(&first)));
+    desk.point(1.0, 400.0);
+    assert!(desk.state.border_under(desk.at()).is_none());
+    desk.point(200.0, 400.0);
+    assert!(desk.state.border_under(desk.at()).is_none());
+    let config = Config::read("[windows]\nresize-on-border = false").unwrap();
+    desk.state.configure(config).unwrap();
+    desk.point(between + 100.0, 400.0);
+    assert!(desk.state.border_under(desk.at()).is_none());
+}
+
+#[test]
+fn a_tiled_window_is_resized_and_moved_with_the_mouse() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (_, first) = app.open(&mut desk);
+    let (_, second) = app.open(&mut desk);
+    let (left, right) = (desk.area(&first), desk.area(&second));
+    desk.point(200.0, 400.0);
+    let edges = desk.state.nearest_edges(&first, desk.at());
+    assert!(desk.state.start_drag(&first, RIGHT_BUTTON, Some(edges)));
+    desk.point(260.0, 400.0);
+    desk.state
+        .press(RIGHT_BUTTON, ButtonState::Released, InputTime::now());
+    assert_eq!(desk.area(&first).size.w, left.size.w + 60);
+    desk.point(200.0, 400.0);
+    assert!(desk.state.start_drag(&first, LEFT_BUTTON, None));
+    desk.point(800.0, 400.0);
+    assert_eq!(desk.area(&first).loc, left.loc);
+    desk.state
+        .press(LEFT_BUTTON, ButtonState::Released, InputTime::now());
+    assert_eq!(desk.area(&second).loc, left.loc);
+    assert_eq!(desk.area(&first).loc.x, right.loc.x + 60);
+    assert_eq!(desk.mode(&first), Mode::Tiled);
+    assert_eq!(desk.focused(), first);
+}
+
+#[test]
+fn shortcuts_go_through_windows_and_turn_a_split() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (_, first) = app.open(&mut desk);
+    let (_, second) = app.open(&mut desk);
+    let (_, third) = app.open(&mut desk);
+    ask(&mut desk, "dispatch next-window").unwrap();
+    assert_eq!(desk.focused(), first);
+    ask(&mut desk, "dispatch next-window").unwrap();
+    assert_eq!(desk.focused(), second);
+    ask(&mut desk, "dispatch last-window").unwrap();
+    assert_eq!(desk.focused(), first);
+    ask(&mut desk, "dispatch last-window").unwrap();
+    assert_eq!(desk.focused(), second);
+    let before = desk.area(&third);
+    assert_eq!(before.loc.x, desk.area(&second).loc.x);
+    ask(&mut desk, "dispatch turn-split").unwrap();
+    assert_eq!(desk.area(&third).loc.y, desk.area(&second).loc.y);
+}
+
+#[test]
+fn a_chosen_shortcut_repeats_while_it_is_held() {
+    const ALT: u32 = 56;
+    const TAB: u32 = 15;
+    let mut desk = Desk::new();
+    let config = "[keyboard]\nrepeat-delay = 200\nrepeat-rate = 50\nrepeated-shortcuts = \"Alt+Tab, Super+J\"\n";
+    desk.state.configure(Config::read(config).unwrap()).unwrap();
+    let mut app = App::new(&mut desk);
+    app.open(&mut desk);
+    app.open(&mut desk);
+    let press = |desk: &mut Desk, code: u32, state| {
+        desk.state.key((code + 8).into(), state, InputTime::now());
+    };
+    let changes = |desk: &mut Desk, wanted: usize, longest: u64| {
+        let (start, mut last, mut count) = (Instant::now(), desk.focused(), 0);
+        while count < wanted && start.elapsed() < Duration::from_millis(longest) {
+            desk.turn();
+            if desk.focused() != last {
+                last = desk.focused();
+                count += 1;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        count
+    };
+    let first = desk.focused();
+    press(&mut desk, ALT, KeyState::Pressed);
+    press(&mut desk, TAB, KeyState::Pressed);
+    assert_ne!(desk.focused(), first);
+    assert_eq!(changes(&mut desk, 3, 5000), 3);
+    press(&mut desk, TAB, KeyState::Released);
+    assert_eq!(changes(&mut desk, 1, 300), 0);
 }

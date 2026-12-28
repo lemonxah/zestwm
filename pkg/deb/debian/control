@@ -1,0 +1,49 @@
+Source: zestwm
+Section: x11
+Priority: optional
+Maintainer: lemonxah <lemonxah@users.noreply.github.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ rustc (>= 1.97) | rustc-1.97,
+ cargo (>= 1.97) | cargo-1.97,
+ build-essential,
+ pkgconf | pkg-config,
+ libgbm-dev,
+ libinput-dev,
+ libseat-dev,
+ libsystemd-dev,
+ libudev-dev,
+ libxkbcommon-dev,
+Standards-Version: 4.7.0
+Homepage: https://github.com/lemonxah/zestwm
+Rules-Requires-Root: no
+
+Package: zestwm
+Architecture: amd64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ fontconfig,
+ libegl1,
+ libgles2,
+ libwayland-client0,
+ libwayland-egl1,
+ libwayland-server0,
+ xwayland,
+Recommends:
+ libx11-6,
+ libx11-xcb1,
+ libxcb1,
+ libxcursor1,
+ libxfixes3,
+ libxi6,
+ libxkbcommon-x11-0,
+ mesa-vulkan-drivers | libgl1-mesa-dri,
+ slurp,
+ xdg-desktop-portal-gtk,
+ xdg-desktop-portal-wlr,
+Description: tiling Wayland compositor
+ A compositor that tiles windows, with floating and fullscreen windows, X11
+ programs, workspaces, several screens and changeable shortcuts. zwmctl controls
+ it from the command line. It runs on the screens, in a window of another
+ session, or without screens for tests.

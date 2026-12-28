@@ -1,8 +1,9 @@
 use crate::binds::{Action, Keys, Shortcut};
 use crate::displays::Displays;
+use crate::picker::{Format, SIZES, ZOOMS};
 use serde::Deserialize;
 use smithay::input::keyboard::{XkbConfig, xkb};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ pub const GAPS: (i32, i32) = (0, 200);
 pub const BORDERS: (i32, i32) = (0, 50);
 pub const DELAYS: (i32, i32) = (100, 2000);
 pub const RATES: (i32, i32) = (1, 100);
+pub const SPEEDS: (i32, i32) = (-100, 100);
 const DISPLAYS: &str = "displays";
 
 pub type Change = (String, Option<toml_edit::Value>);
@@ -22,8 +24,13 @@ pub struct Config {
     pub terminal: String,
     pub windows: Windows,
     pub keyboard: Keyboard,
+    pub picker: Picker,
+    pub pointer: Pointer,
     pub shortcuts: BTreeMap<String, String>,
     pub commands: BTreeMap<String, String>,
+    pub startup: BTreeMap<String, String>,
+    pub rules: BTreeMap<String, u32>,
+    pub environment: BTreeMap<String, String>,
     pub displays: Displays,
 }
 
@@ -35,6 +42,7 @@ pub struct Windows {
     pub active: String,
     pub inactive: String,
     pub focus_follows_mouse: bool,
+    pub resize_on_border: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -45,6 +53,48 @@ pub struct Keyboard {
     pub options: String,
     pub repeat_delay: i32,
     pub repeat_rate: i32,
+    pub repeated_shortcuts: String,
+    pub locked_shortcuts: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Picker {
+    pub format: Format,
+    pub zoom: i32,
+    pub size: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Pointer {
+    pub hardware_cursor: bool,
+    pub speed: i32,
+    pub acceleration: bool,
+    pub natural_scroll: bool,
+    pub tap: bool,
+}
+
+impl Default for Pointer {
+    fn default() -> Self {
+        Self {
+            hardware_cursor: false,
+            speed: 0,
+            acceleration: true,
+            natural_scroll: false,
+            tap: true,
+        }
+    }
+}
+
+impl Default for Picker {
+    fn default() -> Self {
+        Self {
+            format: Format::Hex,
+            zoom: 10,
+            size: 200,
+        }
+    }
 }
 
 impl Default for Windows {
@@ -55,6 +105,7 @@ impl Default for Windows {
             active: "#00d9fb".into(),
             inactive: "#3d494c".into(),
             focus_follows_mouse: true,
+            resize_on_border: true,
         }
     }
 }
@@ -67,6 +118,8 @@ impl Default for Keyboard {
             options: String::new(),
             repeat_delay: 600,
             repeat_rate: 25,
+            repeated_shortcuts: String::new(),
+            locked_shortcuts: String::new(),
         }
     }
 }
@@ -129,6 +182,16 @@ impl Config {
             DELAYS,
         )?;
         within("keyboard.repeat-rate", config.keyboard.repeat_rate, RATES)?;
+        if let Some((app, _)) = config.rules.iter().find(|(_, number)| **number == 0) {
+            return Err(format!("rules.{app}: workspaces start with 1"));
+        }
+        let is_name = |name: &str| !name.is_empty() && !name.contains(['=', '\0']);
+        if let Some(name) = config.environment.keys().find(|name| !is_name(name)) {
+            return Err(format!("environment: {name:?} is not a name"));
+        }
+        within("pointer.speed", config.pointer.speed, SPEEDS)?;
+        within("picker.zoom", config.picker.zoom, ZOOMS)?;
+        within("picker.size", config.picker.size, SIZES)?;
         for text in [&config.windows.active, &config.windows.inactive] {
             colour(text).ok_or_else(|| format!("{text} is not a colour such as #00d9fb"))?;
         }
@@ -136,6 +199,7 @@ impl Config {
             return Err("this keyboard layout, variant or option is not known".into());
         }
         config.keys()?;
+        config.special_keys()?;
         config.displays.check()?;
         Ok(config)
     }
@@ -144,6 +208,17 @@ impl Config {
         self.shortcuts
             .get(action.name())
             .map_or(action.usual(), String::as_str)
+    }
+
+    pub fn special_keys(&self) -> Result<[HashSet<Keys>; 2], String> {
+        let read = |list: &str| -> Result<HashSet<Keys>, String> {
+            let all = list.split(',').map(str::trim);
+            all.filter(|keys| !keys.is_empty())
+                .map(Keys::read)
+                .collect()
+        };
+        let own = &self.keyboard;
+        Ok([read(&own.repeated_shortcuts)?, read(&own.locked_shortcuts)?])
     }
 
     pub fn keys(&self) -> Result<HashMap<Keys, Shortcut>, String> {
@@ -301,6 +376,18 @@ mod tests {
             ("[windows]\nactive = \"red\"", "red"),
             ("[keyboard]\nlayout = \"nowhere\"", "layout"),
             ("[keyboard]\nrepeat-rate = 0", "repeat-rate"),
+            ("[pointer]\nspeed = 101", "pointer.speed"),
+            ("[keyboard]\nrepeated-shortcuts = \"Super+Nokey\"", "Nokey"),
+            ("[keyboard]\nlocked-shortcuts = \"Super+Nokey\"", "Nokey"),
+            ("[rules]\nsteam = 0", "rules.steam"),
+            ("[environment]\n\"A=B\" = \"c\"", "A=B"),
+            (
+                "[displays.DP-1]\nworkspaces = [0]",
+                "displays.DP-1.workspaces",
+            ),
+            ("[picker]\nformat = \"lab\"", "lab"),
+            ("[picker]\nzoom = 1", "picker.zoom"),
+            ("[picker]\nsize = 601", "picker.size"),
             ("[shortcuts]\nclose = \"Super+Nokey\"", "Nokey"),
             ("[shortcuts]\nclose = \"Super+F\"", "two things"),
             ("[shortcuts]\nfly = \"Super+Y\"", "shortcuts.fly"),

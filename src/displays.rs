@@ -13,6 +13,7 @@ pub(crate) const UNDO: &str = "displays.undo";
 const ID: &str = "displays.";
 const MAIN: &str = "displays.main";
 const ARRANGEMENT: &str = "displays.arrangement";
+const WORKSPACES: &str = ".workspaces";
 const SMALLEST: f64 = 0.5;
 const LARGEST: f64 = 4.0;
 const SCALES: [f64; 9] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
@@ -45,6 +46,7 @@ pub struct Display {
     pub scale: f64,
     pub rotation: Rotation,
     pub vrr: bool,
+    pub workspaces: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -82,6 +84,7 @@ pub struct Placed {
     pub scale: f64,
     pub rotation: Rotation,
     pub vrr: bool,
+    pub workspaces: Vec<u32>,
     pub area: Area,
 }
 
@@ -160,6 +163,7 @@ impl Default for Display {
             scale: 1.0,
             rotation: Rotation::None,
             vrr: false,
+            workspaces: Vec::new(),
         }
     }
 }
@@ -253,6 +257,9 @@ impl Displays {
                     "displays.{name}.scale has to be between {SMALLEST} and {LARGEST}"
                 ));
             }
+            if display.workspaces.contains(&0) {
+                return Err(format!("displays.{name}.workspaces start with 1"));
+            }
         }
         Ok(())
     }
@@ -276,6 +283,7 @@ impl Displays {
                     scale: own.scale,
                     rotation: own.rotation,
                     vrr: own.vrr && screen.can_vrr,
+                    workspaces: own.workspaces.clone(),
                     area: mode
                         .map(|at| Area::from_size(size(&screen.modes[at], &own)))
                         .unwrap_or_default(),
@@ -450,8 +458,14 @@ impl Displays {
         ]);
         if screen.can_vrr {
             let label = "Variable refresh rate";
-            fields.push(Field::toggle(&id("vrr"), label, own.vrr, false));
+            let help = "For the window in fullscreen.";
+            fields.push(Field::toggle(&id("vrr"), label, own.vrr, false).help(help));
         }
+        let numbers: Vec<String> = own.workspaces.iter().map(ToString::to_string).collect();
+        fields.push(
+            Field::text(&id("workspaces"), "Workspaces", &numbers.join(", "), "")
+                .help("Such as 1, 2, 3. Empty takes the next free one."),
+        );
         Group::new(&screen.title(), fields)
     }
 
@@ -463,6 +477,15 @@ impl Displays {
             };
             let rows: toml_edit::Array = merged(&self.arrangement, rows).iter().map(row).collect();
             return Some(rows.into());
+        }
+        if id.ends_with(WORKSPACES) {
+            let text = value.as_str()?;
+            let words = text.split([',', ' ']).filter(|word| !word.is_empty());
+            let numbers = words.map(|word| {
+                word.parse::<i64>()
+                    .map_or_else(|_| word.into(), toml_edit::Value::from)
+            });
+            return Some(numbers.collect::<toml_edit::Array>().into());
         }
         match value {
             Value::Bool(value) => Some((*value).into()),
@@ -527,7 +550,7 @@ impl Shared {
 }
 
 pub(crate) fn is_risky(id: &str) -> bool {
-    id.starts_with(ID) && ![MAIN, ARRANGEMENT].contains(&id)
+    id.starts_with(ID) && ![MAIN, ARRANGEMENT].contains(&id) && !id.ends_with(WORKSPACES)
 }
 
 pub(crate) fn is_own(id: &str) -> bool {

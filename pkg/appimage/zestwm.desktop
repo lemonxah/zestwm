@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=zestwm
+Comment=Tiling Wayland compositor in a window
+Exec=zestwm
+Icon=zestwm
+Categories=System;
+Terminal=false

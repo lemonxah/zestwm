@@ -1,16 +1,21 @@
 use crate::binds::{Action, Shortcut};
 use crate::config;
+use crate::monitors::keep_inside;
+use crate::picker::Wish;
 use crate::settings;
 use crate::state::State;
 use crate::text;
 use crate::tree::Area;
 use crate::windows::{Mode, Pane};
 use serde_json::{Value, json};
+use smithay::backend::input::{ButtonState, InputTime};
 use smithay::desktop::{Window, WindowSurface};
+use smithay::input::keyboard::xkb;
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, Mode as Wake, PostAction};
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::compositor::with_states;
+use smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle;
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -27,6 +32,7 @@ pub struct Control {
     pub path: PathBuf,
     listeners: Vec<UnixStream>,
     told: BTreeMap<u64, Value>,
+    screens: Value,
 }
 
 impl Drop for Control {
@@ -47,6 +53,22 @@ fn socket_in(folder: &Path, display: &OsStr) -> PathBuf {
 
 fn send(mut stream: &UnixStream, message: &Value) -> std::io::Result<()> {
     stream.write_all(format!("{message}\n").as_bytes())
+}
+
+fn space_number(word: &str) -> Result<u32, String> {
+    word.parse()
+        .ok()
+        .filter(|number| *number > 0)
+        .ok_or_else(|| format!("{word} is not the number of a workspace"))
+}
+
+fn button_named(name: &str) -> Result<u32, String> {
+    match name {
+        "left" => Ok(0x110),
+        "right" => Ok(0x111),
+        "middle" => Ok(0x112),
+        _ => Err(format!("{name} is not left, right or middle")),
+    }
 }
 
 fn numbers<const N: usize>(words: &[String]) -> Result<[i32; N], String> {
@@ -74,6 +96,7 @@ impl State {
             path,
             listeners: Vec::new(),
             told: BTreeMap::new(),
+            screens: Value::Null,
         });
         let source = Generic::new(listener, Interest::READ, Wake::Level);
         self.handle
@@ -95,11 +118,18 @@ impl State {
         }
         let source = Generic::new(stream, Interest::READ, Wake::Level);
         let mut said = Vec::new();
+        let mut pick = None;
         let _ = self.handle.insert_source(source, move |_, stream, state| {
             let mut part = [0; 4096];
             let mut stream: &UnixStream = stream;
             match stream.read(&mut part) {
-                Ok(0) => return Ok(PostAction::Remove),
+                Ok(0) => {
+                    if let Some(number) = pick {
+                        state.give_up(number);
+                    }
+                    return Ok(PostAction::Remove);
+                }
+                Ok(_) if pick.is_some() => return Ok(PostAction::Continue),
                 Ok(count) => said.extend_from_slice(&part[..count]),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
                     return Ok(PostAction::Continue);
@@ -107,8 +137,11 @@ impl State {
                 Err(_) => return Ok(PostAction::Remove),
             }
             if let Some(end) = said.iter().position(|byte| *byte == b'\n') {
-                state.reply(stream, &said[..end]);
-                return Ok(PostAction::Remove);
+                pick = state.reply(stream, &said[..end]);
+                return Ok(match pick {
+                    Some(_) => PostAction::Continue,
+                    None => PostAction::Remove,
+                });
             }
             Ok(if said.len() > LONGEST {
                 PostAction::Remove
@@ -118,43 +151,64 @@ impl State {
         });
     }
 
-    fn reply(&mut self, stream: &UnixStream, said: &[u8]) {
+    fn reply(&mut self, stream: &UnixStream, said: &[u8]) -> Option<u64> {
         let words: Vec<String> = match serde_json::from_slice(said) {
             Ok(words) => words,
             Err(error) => {
                 let _ = send(stream, &json!({"error": error.to_string()}));
-                return;
+                return None;
             }
         };
         if words.first().is_some_and(|word| word == "events") {
             let known = self.known_windows();
+            let screens = json!([self.known_monitors(), self.known_workspaces()]);
             if let (Some(control), Ok(listener)) = (&mut self.control, stream.try_clone())
                 && send(stream, &json!({"ok": null})).is_ok()
             {
                 if control.listeners.is_empty() {
                     control.told = known;
+                    control.screens = screens;
                 }
                 control.listeners.push(listener);
             }
-            return;
+            return None;
+        }
+        if let Some((_, rest)) = words.split_first().filter(|(word, _)| *word == "pick") {
+            let started = Wish::read(rest, self.config.picker.format)
+                .and_then(|wish| Ok((wish, stream.try_clone().map_err(text)?)))
+                .and_then(|(wish, asker)| self.pick(wish, Some(asker)));
+            return started
+                .inspect_err(|error| {
+                    let _ = send(stream, &json!({"error": error}));
+                })
+                .ok();
         }
         let answer = match self.answer(&words) {
             Ok(answer) => json!({"ok": answer}),
             Err(error) => json!({"error": error}),
         };
         let _ = send(stream, &answer);
+        None
     }
 
     pub fn answer(&mut self, words: &[String]) -> Result<Value, String> {
         let (command, rest) = words.split_first().ok_or("no command")?;
         match (command.as_str(), rest) {
             ("version", []) => Ok(json!({"version": env!("CARGO_PKG_VERSION")})),
-            ("clients", []) => Ok(self.known_windows().into_values().collect()),
+            ("clients", []) => Ok(self.clients()),
             ("activewindow", []) => Ok(self
                 .focused()
                 .and_then(|window| self.pane(window))
                 .map_or(Value::Null, |pane| self.told_of(pane))),
-            ("monitors", []) => Ok(json!([self.told_of_screen()])),
+            ("monitors", []) => Ok(self.known_monitors()),
+            ("workspaces", []) => Ok(self.known_workspaces()),
+            ("locked", []) => Ok(json!({"locked": self.is_locked()})),
+            ("screenshot", [file, rest @ ..]) if rest.len() < 2 => {
+                let monitor = rest.first().map(String::as_str);
+                self.screenshot(monitor, Path::new(file))
+                    .map(|()| Value::Null)
+            }
+            ("input", rest) => self.play(rest).map(|()| Value::Null),
             ("cursorpos", []) => {
                 let at = self.pointer.current_location();
                 Ok(json!({"x": at.x, "y": at.y}))
@@ -179,7 +233,7 @@ impl State {
 
     fn keyword(&mut self, id: &str, value: &str) -> Result<(), String> {
         if settings::values(&self.config, &self.displays.screens()).all(|known| known["id"] != id)
-            && !id.starts_with(settings::COMMANDS)
+            && !settings::is_listed(id)
         {
             return Err(format!("{id} is not known"));
         }
@@ -189,6 +243,44 @@ impl State {
         let written = config::changed(&self.written, &[(id.to_owned(), Some(value))])?;
         self.configure(config::Config::read(&written)?)?;
         self.written = written;
+        Ok(())
+    }
+
+    fn play(&mut self, words: &[String]) -> Result<(), String> {
+        if self.headless.is_none() {
+            return Err("input works in a headless session only".into());
+        }
+        let now = InputTime::now();
+        let number = |word: &str| -> Result<f64, String> {
+            word.parse().map_err(|_| format!("{word} is not a number"))
+        };
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        self.is_used();
+        match words[..] {
+            ["point", x, y] => {
+                let at = keep_inside(&self.areas(), (number(x)?, number(y)?).into());
+                self.point(at, now);
+            }
+            ["push", x, y] => {
+                let by = (number(x)?, number(y)?).into();
+                self.push(by, by, now);
+            }
+            ["press", button] => self.press(button_named(button)?, ButtonState::Pressed, now),
+            ["release", button] => self.press(button_named(button)?, ButtonState::Released, now),
+            ["click", button] => {
+                let button = button_named(button)?;
+                self.press(button, ButtonState::Pressed, now);
+                self.press(button, ButtonState::Released, now);
+            }
+            ["scroll", steps] => self.turn_wheel(number(steps)?, now),
+            ["key", name] => self.strike(name)?,
+            ["type", text] => {
+                for letter in text.chars() {
+                    self.strike(&xkb::keysym_get_name(xkb::utf32_to_keysym(letter.into())))?;
+                }
+            }
+            _ => return Err(format!("{} is not known", words.join(" "))),
+        }
         Ok(())
     }
 
@@ -214,6 +306,31 @@ impl State {
             ("focus", [id]) => {
                 let window = self.window_with(id)?;
                 self.show(&window);
+                Ok(())
+            }
+            ("screens", [wanted]) if wanted == "on" || wanted == "off" => {
+                self.turn_screens(wanted == "on");
+                Ok(())
+            }
+            ("workspace", [number]) => {
+                self.go_to_space(space_number(number)?);
+                Ok(())
+            }
+            ("move-to-workspace", [number, rest @ ..]) if rest.len() < 2 => {
+                let number = space_number(number)?;
+                let window = match rest.first() {
+                    Some(id) => self.window_with(id)?,
+                    None => self.focused().cloned().ok_or("no window has focus")?,
+                };
+                self.move_to_space(&window, number);
+                Ok(())
+            }
+            ("focus-monitor", [name]) => {
+                let monitor = self.monitor_named(name);
+                let space = monitor
+                    .ok_or_else(|| format!("there is no screen {name}"))?
+                    .space;
+                self.go_to_space(space);
                 Ok(())
             }
             ("move", [id, place @ ..]) => {
@@ -267,12 +384,32 @@ impl State {
             "floating": pane.mode == Mode::Floating,
             "fullscreen": pane.is_fullscreen,
             "focused": self.focused() == Some(&pane.window),
+            "workspace": pane.space,
+            "monitor": *self.monitor_of(pane.space).name,
             "visible": self.is_visible(pane),
             "x": loc.x,
             "y": loc.y,
             "width": size.w,
             "height": size.h,
         })
+    }
+
+    fn clients(&self) -> Value {
+        let told = self.panes.iter().map(|pane| {
+            let mut told = self.told_of(pane);
+            let newer = self.recent.iter().rev();
+            told["recent"] = newer
+                .take_while(|other| **other != pane.window)
+                .count()
+                .into();
+            told["identifier"] = pane
+                .handle
+                .as_ref()
+                .map(ForeignToplevelHandle::identifier)
+                .into();
+            told
+        });
+        told.collect()
     }
 
     fn known_windows(&self) -> BTreeMap<u64, Value> {
@@ -293,21 +430,50 @@ impl State {
         }
     }
 
-    fn told_of_screen(&self) -> Value {
-        let mode = self.output.current_mode();
-        let about = self.output.physical_properties();
-        let place = self.output.current_location();
-        json!({
-            "name": self.output.name(),
-            "make": about.make,
-            "model": about.model,
-            "width": mode.map(|mode| mode.size.w),
-            "height": mode.map(|mode| mode.size.h),
-            "refresh": mode.map(|mode| f64::from(mode.refresh) / 1000.0),
-            "scale": self.scale(),
-            "x": place.x,
-            "y": place.y,
-        })
+    fn known_monitors(&self) -> Value {
+        let (main, active) = (&self.main_monitor().name, &self.active_monitor().name);
+        self.monitors
+            .iter()
+            .map(|monitor| {
+                let mode = monitor.output.current_mode();
+                let about = monitor.output.physical_properties();
+                let transform = monitor.output.current_transform();
+                json!({
+                    "name": *monitor.name,
+                    "make": about.make,
+                    "model": about.model,
+                    "width": mode.map(|mode| mode.size.w),
+                    "height": mode.map(|mode| mode.size.h),
+                    "refresh": mode.map(|mode| f64::from(mode.refresh) / 1000.0),
+                    "scale": monitor.scale(),
+                    "rotation": transform.degrees(),
+                    "x": monitor.area.loc.x,
+                    "y": monitor.area.loc.y,
+                    "workspace": monitor.space,
+                    "workspaces": monitor.spaces,
+                    "on": !self.is_dark,
+                    "main": monitor.name == *main,
+                    "focused": monitor.name == *active,
+                })
+            })
+            .collect()
+    }
+
+    fn known_workspaces(&self) -> Value {
+        self.spaces
+            .iter()
+            .map(|space| {
+                let windows = self.panes.iter().filter(|pane| pane.space == space.number);
+                json!({
+                    "id": space.number,
+                    "monitor": *self.monitor_of(space.number).name,
+                    "windows": windows.count(),
+                    "last": self.newest_in(space.number).map(|pane| pane.id),
+                    "visible": self.is_shown(space.number),
+                    "fullscreen": self.fullscreen_in(space.number).is_some(),
+                })
+            })
+            .collect()
     }
 
     fn told_of_shortcuts(&self) -> Value {
@@ -340,10 +506,20 @@ impl State {
             return;
         }
         let known = self.known_windows();
+        let (monitors, workspaces) = (self.known_monitors(), self.known_workspaces());
+        let screens = json!([monitors, workspaces]);
         let Some(control) = &mut self.control else {
             return;
         };
         let mut events = Vec::new();
+        if control.screens != screens {
+            control.screens = screens;
+            events.push(json!({
+                "event": "monitors",
+                "monitors": monitors,
+                "workspaces": workspaces,
+            }));
+        }
         for (id, window) in &control.told {
             if !known.contains_key(id) {
                 events.push(json!({"event": "closed", "window": window}));
@@ -353,7 +529,18 @@ impl State {
             match control.told.get(id) {
                 None => events.push(json!({"event": "opened", "window": window})),
                 Some(before) if before != window => {
-                    events.push(json!({"event": "changed", "window": window}));
+                    let changes: Vec<&String> = window
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(name, value)| before[name.as_str()] != **value)
+                        .map(|(name, _)| name)
+                        .collect();
+                    events.push(json!({
+                        "event": "changed",
+                        "window": window,
+                        "changes": changes,
+                    }));
                 }
                 Some(_) => {}
             }
@@ -377,7 +564,7 @@ impl Control {
     }
 }
 
-fn names(window: &Window) -> (String, String) {
+pub(crate) fn names(window: &Window) -> (String, String) {
     match window.underlying_surface() {
         WindowSurface::Wayland(toplevel) => with_states(toplevel.wl_surface(), |states| {
             states

@@ -8,8 +8,76 @@ pub enum Action {
     Exit,
     Fullscreen,
     Float,
+    PickColour,
+    TurnSplit,
+    NextWindow,
+    LastWindow,
     Focus(Direction),
+    Move(Direction),
+    Workspace(u32),
+    MoveToWorkspace(u32),
 }
+
+type Words = (&'static str, &'static str, &'static str);
+
+const WORKSPACES: [Words; 9] = [
+    ("workspace-1", "Go to workspace 1", "Super+1"),
+    ("workspace-2", "Go to workspace 2", "Super+2"),
+    ("workspace-3", "Go to workspace 3", "Super+3"),
+    ("workspace-4", "Go to workspace 4", "Super+4"),
+    ("workspace-5", "Go to workspace 5", "Super+5"),
+    ("workspace-6", "Go to workspace 6", "Super+6"),
+    ("workspace-7", "Go to workspace 7", "Super+7"),
+    ("workspace-8", "Go to workspace 8", "Super+8"),
+    ("workspace-9", "Go to workspace 9", "Super+9"),
+];
+const MOVES: [Words; 9] = [
+    (
+        "move-to-workspace-1",
+        "Move the window to workspace 1",
+        "Super+Shift+1",
+    ),
+    (
+        "move-to-workspace-2",
+        "Move the window to workspace 2",
+        "Super+Shift+2",
+    ),
+    (
+        "move-to-workspace-3",
+        "Move the window to workspace 3",
+        "Super+Shift+3",
+    ),
+    (
+        "move-to-workspace-4",
+        "Move the window to workspace 4",
+        "Super+Shift+4",
+    ),
+    (
+        "move-to-workspace-5",
+        "Move the window to workspace 5",
+        "Super+Shift+5",
+    ),
+    (
+        "move-to-workspace-6",
+        "Move the window to workspace 6",
+        "Super+Shift+6",
+    ),
+    (
+        "move-to-workspace-7",
+        "Move the window to workspace 7",
+        "Super+Shift+7",
+    ),
+    (
+        "move-to-workspace-8",
+        "Move the window to workspace 8",
+        "Super+Shift+8",
+    ),
+    (
+        "move-to-workspace-9",
+        "Move the window to workspace 9",
+        "Super+Shift+9",
+    ),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shortcut {
@@ -27,7 +95,7 @@ pub struct Keys {
 }
 
 impl Action {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 35] = [
         Self::Terminal,
         Self::Close,
         Self::Fullscreen,
@@ -36,22 +104,71 @@ impl Action {
         Self::Focus(Direction::Right),
         Self::Focus(Direction::Up),
         Self::Focus(Direction::Down),
+        Self::NextWindow,
+        Self::LastWindow,
+        Self::TurnSplit,
+        Self::Move(Direction::Left),
+        Self::Move(Direction::Right),
+        Self::Move(Direction::Up),
+        Self::Move(Direction::Down),
+        Self::Workspace(1),
+        Self::Workspace(2),
+        Self::Workspace(3),
+        Self::Workspace(4),
+        Self::Workspace(5),
+        Self::Workspace(6),
+        Self::Workspace(7),
+        Self::Workspace(8),
+        Self::Workspace(9),
+        Self::MoveToWorkspace(1),
+        Self::MoveToWorkspace(2),
+        Self::MoveToWorkspace(3),
+        Self::MoveToWorkspace(4),
+        Self::MoveToWorkspace(5),
+        Self::MoveToWorkspace(6),
+        Self::MoveToWorkspace(7),
+        Self::MoveToWorkspace(8),
+        Self::MoveToWorkspace(9),
+        Self::PickColour,
         Self::Exit,
     ];
 
-    fn words(self) -> (&'static str, &'static str, &'static str) {
+    fn words(self) -> Words {
+        let numbered = |words: [Words; 9], number: u32| {
+            words[usize::try_from(number).unwrap_or(1).clamp(1, words.len()) - 1]
+        };
         match self {
             Self::Terminal => ("terminal", "Open a terminal", "Super+Return"),
             Self::Close => ("close", "Close the window", "Super+Q"),
             Self::Exit => ("exit", "End the session", "Super+M"),
             Self::Fullscreen => ("fullscreen", "Fullscreen on or off", "Super+F"),
             Self::Float => ("float", "Floating on or off", "Super+X"),
+            Self::PickColour => ("pick-colour", "Pick a colour", "Super+Shift+C"),
             Self::Focus(Direction::Left) => ("focus-left", "Go to the left window", "Super+Left"),
             Self::Focus(Direction::Right) => {
                 ("focus-right", "Go to the right window", "Super+Right")
             }
             Self::Focus(Direction::Up) => ("focus-up", "Go to the window above", "Super+Up"),
             Self::Focus(Direction::Down) => ("focus-down", "Go to the window below", "Super+Down"),
+            Self::NextWindow => ("next-window", "Go to the next window", "Alt+Tab"),
+            Self::LastWindow => ("last-window", "Go to the window before", "Super+Tab"),
+            Self::TurnSplit => (
+                "turn-split",
+                "Put two windows beside or below each other",
+                "Super+J",
+            ),
+            Self::Move(Direction::Left) => {
+                ("move-left", "Move the window left", "Super+Shift+Left")
+            }
+            Self::Move(Direction::Right) => {
+                ("move-right", "Move the window right", "Super+Shift+Right")
+            }
+            Self::Move(Direction::Up) => ("move-up", "Move the window up", "Super+Shift+Up"),
+            Self::Move(Direction::Down) => {
+                ("move-down", "Move the window down", "Super+Shift+Down")
+            }
+            Self::Workspace(number) => numbered(WORKSPACES, number),
+            Self::MoveToWorkspace(number) => numbered(MOVES, number),
         }
     }
 

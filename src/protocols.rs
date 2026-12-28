@@ -1,17 +1,22 @@
 use crate::focus::Focus;
-use crate::state::{Client as Owner, State};
-use crate::windows::{Edges, Pane, Waiting};
+use crate::picker::{Copied, paste};
+use crate::state::{Client as Owner, State, root};
+use crate::tree::Area;
+use crate::windows::{Edges, Waiting};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state};
 use smithay::desktop::{
     PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
-    find_popup_root_surface, get_popup_toplevel_coords,
+    find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output,
 };
 use smithay::input::dnd::{DnDGrab, DndGrabHandler, GrabType, Source};
+use smithay::input::keyboard::LedState;
 use smithay::input::pointer::{CursorImageStatus, Focus as GrabFocus, PointerHandle};
 use smithay::input::tablet::TabletSeatHandler;
 use smithay::input::{Seat, SeatHandler, SeatState};
+use smithay::output::Output;
 use smithay::reexports::calloop::Interest;
+use smithay::reexports::input::DeviceCapability;
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
@@ -23,19 +28,20 @@ use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
-    add_blocker, add_pre_commit_hook, get_parent, with_states,
+    add_blocker, add_pre_commit_hook, with_states,
 };
 use smithay::wayland::dmabuf::{
     DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf,
 };
 use smithay::wayland::drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState};
 use smithay::wayland::fractional_scale::FractionalScaleHandler;
+use smithay::wayland::idle_inhibit::IdleInhibitHandler;
+use smithay::wayland::idle_notify::{IdleNotifierHandler, IdleNotifierState};
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::pointer_constraints::{ConstraintRemove, PointerConstraintsHandler};
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::ext_data_control::{DataControlHandler, DataControlState};
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
-use std::os::fd::OwnedFd;
 use smithay::wayland::selection::data_device::{
     DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
 };
@@ -47,17 +53,15 @@ use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::wayland::xdg_activation::{
+    XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
+};
 use smithay::xwayland::XWaylandClientData;
+use std::os::fd::OwnedFd;
+use std::time::Duration;
 
 const LEFT_BUTTON: u32 = 0x110;
-
-fn root(surface: &WlSurface) -> WlSurface {
-    let mut root = surface.clone();
-    while let Some(parent) = get_parent(&root) {
-        root = parent;
-    }
-    root
-}
+const STILL_WANTED: Duration = Duration::from_secs(10);
 
 fn has_picture(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
@@ -134,8 +138,11 @@ impl CompositorHandler for State {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.popups.commit(surface);
-        self.redraw = true;
         let root = root(surface);
+        if self.commit_panel(&root) {
+            return;
+        }
+        self.redraw_for(&root);
         if let Some(window) = self.waiting_window(&root) {
             window.on_commit();
             if has_picture(&root) {
@@ -153,6 +160,7 @@ impl CompositorHandler for State {
                 self.waiting.push(Waiting {
                     window,
                     wants_fullscreen: false,
+                    wanted_on: None,
                 });
             } else {
                 self.follow_size(&window);
@@ -181,11 +189,15 @@ impl DmabufHandler for State {
     }
 
     fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        if self
-            .nested
-            .as_mut()
-            .is_some_and(|nested| nested.can_import(&dmabuf))
-        {
+        let is_usable = if let Some(nested) = &mut self.nested {
+            nested.can_import(&dmabuf)
+        } else if let Some(graphics) = &mut self.graphics {
+            graphics.can_import(&dmabuf)
+        } else {
+            let headless = self.headless.as_mut();
+            headless.is_some_and(|headless| headless.can_import(&dmabuf))
+        };
+        if is_usable {
             let _ = notifier.successful::<Self>();
         } else {
             notifier.failed();
@@ -219,6 +231,14 @@ impl SeatHandler for State {
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
         self.set_cursor(image);
     }
+
+    fn led_state_changed(&mut self, _: &Seat<Self>, lights: LedState) {
+        for device in &mut self.devices {
+            if device.has_capability(DeviceCapability::Keyboard) {
+                device.led_update(lights.into());
+            }
+        }
+    }
 }
 
 impl TabletSeatHandler for State {
@@ -239,7 +259,9 @@ impl PointerConstraintsHandler for State {
         if let Some((_, at)) = self.unlock_at.take_if(|(locked, _)| locked == surface)
             && let Some(pane) = self.pane_of(surface)
         {
-            pointer.set_location(pane.origin().to_f64() + at);
+            let to = pane.origin().to_f64() + at;
+            pointer.set_location(to);
+            self.pointer_at = to;
         }
     }
 
@@ -254,7 +276,7 @@ impl PointerConstraintsHandler for State {
 }
 
 impl SelectionHandler for State {
-    type SelectionUserData = ();
+    type SelectionUserData = Copied;
 
     fn new_selection(
         &mut self,
@@ -275,8 +297,12 @@ impl SelectionHandler for State {
         mime: String,
         file: OwnedFd,
         _: Seat<Self>,
-        (): &(),
+        copied: &Copied,
     ) {
+        if let Some(text) = copied {
+            paste(text.clone(), file);
+            return;
+        }
         if let Some(xwm) = &mut self.xwm
             && let Err(error) = xwm.send_selection(kind, mime, file)
         {
@@ -365,16 +391,25 @@ impl State {
             .cloned()
     }
 
-    fn keep_on_screen(&self, popup: &PopupSurface) {
+    fn origin_of(&self, root: &WlSurface) -> Option<(Point<i32, Logical>, Area)> {
+        if let Some(pane) = self.pane_of(root) {
+            let origin = pane.origin() + pane.window.geometry().loc;
+            return Some((origin, self.monitor_of(pane.space).area));
+        }
+        let (panel, name) = self.panel_of(root)?;
+        let monitor = self.monitor_named(&name)?;
+        let place = layer_map_for_output(&monitor.output).layer_geometry(&panel)?;
+        Some((monitor.area.loc + place.loc, monitor.area))
+    }
+
+    pub(crate) fn keep_on_screen(&self, popup: &PopupSurface) {
         let kind = PopupKind::Xdg(popup.clone());
-        let Some(origin) = find_popup_root_surface(&kind)
+        let Some((origin, mut target)) = find_popup_root_surface(&kind)
             .ok()
-            .and_then(|root| self.pane_of(&root))
-            .map(|pane: &Pane| pane.origin() + pane.window.geometry().loc)
+            .and_then(|root| self.origin_of(&root))
         else {
             return;
         };
-        let mut target = self.screen();
         target.loc -= origin + get_popup_toplevel_coords(&kind);
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
@@ -391,7 +426,16 @@ impl XdgShellHandler for State {
         self.waiting.push(Waiting {
             window: Window::new_wayland_window(toplevel),
             wants_fullscreen: false,
+            wanted_on: None,
         });
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        self.tell_names_of(surface.wl_surface());
+    }
+
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.tell_names_of(surface.wl_surface());
     }
 
     fn toplevel_destroyed(&mut self, toplevel: ToplevelSurface) {
@@ -406,9 +450,13 @@ impl XdgShellHandler for State {
         }
     }
 
-    fn fullscreen_request(&mut self, toplevel: ToplevelSurface, _: Option<WlOutput>) {
+    fn fullscreen_request(&mut self, toplevel: ToplevelSurface, wanted: Option<WlOutput>) {
+        let monitor = wanted
+            .as_ref()
+            .and_then(Output::from_resource)
+            .and_then(|output| Some(self.monitor_with(&output)?.name.clone()));
         if let Some(window) = self.window_of(&toplevel) {
-            self.set_fullscreen(&window, true);
+            self.set_fullscreen_on(&window, monitor);
         }
     }
 
@@ -471,13 +519,13 @@ impl XdgShellHandler for State {
 
     fn grab(&mut self, popup: PopupSurface, _: WlSeat, serial: Serial) {
         let kind = PopupKind::Xdg(popup);
-        let Some(root) = find_popup_root_surface(&kind)
-            .ok()
-            .and_then(|root| self.pane_of(&root))
-            .map(|pane| pane.window.clone())
-            .filter(|window| self.focused() == Some(window))
-            .map(Focus::Window)
-        else {
+        let Some(root) = find_popup_root_surface(&kind).ok().and_then(|root| {
+            let window = self.pane_of(&root).map(|pane| pane.window.clone());
+            window
+                .filter(|window| self.focused() == Some(window))
+                .map(Focus::Window)
+                .or_else(|| self.panel_of(&root).map(|(panel, _)| Focus::Panel(panel)))
+        }) else {
             return;
         };
         let seat = self.seat.clone();
@@ -498,6 +546,50 @@ impl XdgShellHandler for State {
         keyboard.set_focus(self, grab.current_grab(), serial);
         keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
         pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, GrabFocus::Keep);
+    }
+}
+
+impl IdleNotifierHandler for State {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
+        &mut self.protocols.idle
+    }
+}
+
+impl IdleInhibitHandler for State {
+    fn inhibit(&mut self, surface: WlSurface) {
+        self.awake.push(surface);
+        self.protocols.idle.set_is_inhibited(true);
+    }
+
+    fn uninhibit(&mut self, surface: WlSurface) {
+        self.awake.retain(|known| *known != surface);
+        let is_inhibited = !self.awake.is_empty();
+        self.protocols.idle.set_is_inhibited(is_inhibited);
+    }
+}
+
+impl XdgActivationHandler for State {
+    fn activation_state(&mut self) -> &mut XdgActivationState {
+        &mut self.protocols.activation
+    }
+
+    fn token_created(&mut self, _: XdgActivationToken, about: XdgActivationTokenData) -> bool {
+        about.serial.is_some()
+    }
+
+    fn request_activation(
+        &mut self,
+        token: XdgActivationToken,
+        about: XdgActivationTokenData,
+        surface: WlSurface,
+    ) {
+        self.protocols.activation.remove_token(&token);
+        let window = self.pane_of(&surface).map(|pane| pane.window.clone());
+        if let Some(window) = window.filter(|_| about.timestamp.elapsed() < STILL_WANTED)
+            && !self.is_locked()
+        {
+            self.show(&window);
+        }
     }
 }
 

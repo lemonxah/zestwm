@@ -1,4 +1,5 @@
 use crate::focus::Focus;
+use crate::picker::paste;
 use crate::state::State;
 use crate::tree::Area;
 use crate::windows::{Edges, Waiting};
@@ -15,29 +16,14 @@ use smithay::wayland::selection::primary_selection::{
     set_primary_selection,
 };
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
-use smithay::xwayland::xwm::{Reorder, ResizeEdge, WmWindowType, XwmId};
+use smithay::xwayland::xwm::{Reorder, ResizeEdge, WmWindowProperty, WmWindowType, XwmId};
 use smithay::xwayland::{X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler};
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::process::Stdio;
-use xcursor::CursorTheme;
-use xcursor::parser::{Image, parse_xcursor};
 
-const CURSOR_SIZE: u32 = 24;
 const LEFT_BUTTON: u32 = 0x110;
-
-fn default_cursor() -> Option<Image> {
-    let theme = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into());
-    let size = std::env::var("XCURSOR_SIZE")
-        .ok()
-        .and_then(|size| size.parse().ok())
-        .unwrap_or(CURSOR_SIZE);
-    let file = CursorTheme::load(&theme).load_icon("default")?;
-    parse_xcursor(&std::fs::read(file).ok()?)?
-        .into_iter()
-        .min_by_key(|image| image.size.abs_diff(size))
-}
 
 fn takes_keys(surface: &X11Surface) -> bool {
     matches!(
@@ -67,7 +53,7 @@ impl State {
             Ok(started) => started,
             Err(error) => {
                 eprintln!("zestwm: X11 programs will not start, Xwayland: {error}");
-                self.spawn(&command);
+                self.begin(&command);
                 return;
             }
         };
@@ -83,7 +69,7 @@ impl State {
                 }
             }
             if let Some(command) = command.take() {
-                state.spawn(&command);
+                state.begin(&command);
             }
         });
         if let Err(error) = waiting {
@@ -100,16 +86,16 @@ impl State {
                 return;
             }
         };
-        if let Some(image) = default_cursor() {
-            let short = |length: u32| u16::try_from(length).unwrap_or_default();
-            let _ = xwm.set_cursor(
-                &image.pixels_rgba,
-                (short(image.width), short(image.height)).into(),
-                (short(image.xhot), short(image.yhot)).into(),
-            );
-        }
+        let image = self.cursors.default_image();
+        let short = |length: u32| u16::try_from(length).unwrap_or_default();
+        let _ = xwm.set_cursor(
+            &image.pixels_rgba,
+            (short(image.width), short(image.height)).into(),
+            (short(image.xhot), short(image.yhot)).into(),
+        );
         self.xwm = Some(xwm);
         self.x11_display = Some(number);
+        self.tell_x11_main();
     }
 
     fn x11_window(&self, surface: &X11Surface) -> Option<Window> {
@@ -149,6 +135,14 @@ impl XwmHandler for State {
 
     fn new_window(&mut self, _: XwmId, _: X11Surface) {}
 
+    fn property_notify(&mut self, _: XwmId, surface: X11Surface, property: WmWindowProperty) {
+        if matches!(property, WmWindowProperty::Title | WmWindowProperty::Class)
+            && let Some(surface) = surface.wl_surface()
+        {
+            self.tell_names_of(&surface);
+        }
+    }
+
     fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
 
     fn map_window_request(&mut self, _: XwmId, surface: X11Surface) {
@@ -160,6 +154,7 @@ impl XwmHandler for State {
         self.waiting.push(Waiting {
             window: window.clone(),
             wants_fullscreen,
+            wanted_on: None,
         });
         self.introduce(&window);
     }
@@ -169,7 +164,7 @@ impl XwmHandler for State {
         self.unmanaged.push(surface.clone());
         self.redraw = true;
         self.is_pointer_stale = true;
-        if takes_keys(&surface) {
+        if takes_keys(&surface) && !self.is_locked() && self.panel_with_keys().is_none() {
             let keyboard = self.keyboard.clone();
             let serial = SERIAL_COUNTER.next_serial();
             keyboard.set_focus(self, Some(Focus::Unmanaged(surface)), serial);
@@ -279,6 +274,13 @@ impl XwmHandler for State {
     }
 
     fn send_selection(&mut self, _: XwmId, kind: SelectionTarget, mime: String, file: OwnedFd) {
+        let copied = current_data_device_selection_userdata(&self.seat)
+            .filter(|_| kind == SelectionTarget::Clipboard)
+            .and_then(|copied| copied.clone());
+        if let Some(text) = copied {
+            paste(text, file);
+            return;
+        }
         let sent = match kind {
             SelectionTarget::Clipboard => {
                 request_data_device_client_selection(&self.seat, mime, file)
@@ -295,10 +297,10 @@ impl XwmHandler for State {
     fn new_selection(&mut self, _: XwmId, kind: SelectionTarget, mimes: Vec<String>) {
         match kind {
             SelectionTarget::Clipboard => {
-                set_data_device_selection(&self.display, &self.seat, mimes, ());
+                set_data_device_selection(&self.display, &self.seat, mimes, None);
             }
             SelectionTarget::Primary => {
-                set_primary_selection(&self.display, &self.seat, mimes, ());
+                set_primary_selection(&self.display, &self.seat, mimes, None);
             }
         }
     }
@@ -306,7 +308,8 @@ impl XwmHandler for State {
     fn cleared_selection(&mut self, _: XwmId, kind: SelectionTarget) {
         match kind {
             SelectionTarget::Clipboard => {
-                if current_data_device_selection_userdata(&self.seat).is_some() {
+                let copied = current_data_device_selection_userdata(&self.seat);
+                if copied.is_some_and(|copied| copied.is_none()) {
                     clear_data_device_selection(&self.display, &self.seat);
                 }
             }

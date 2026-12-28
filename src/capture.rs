@@ -1,0 +1,349 @@
+use crate::control::names;
+use crate::monitors::Name;
+use crate::render::{BACKGROUND, Element};
+use crate::state::State;
+use crate::text;
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
+use smithay::backend::renderer::{Bind, ExportMem, Offscreen};
+use smithay::desktop::Window;
+use smithay::output::{Output, WeakOutput};
+use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
+use smithay::reexports::wayland_server::protocol::wl_shm::Format;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Buffer, Physical, Rectangle, Size, Transform};
+use smithay::wayland::dmabuf::get_dmabuf;
+use smithay::wayland::foreign_toplevel_list::{
+    ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState,
+};
+use smithay::wayland::image_capture_source::{
+    ImageCaptureSource, ImageCaptureSourceHandler, OutputCaptureSourceHandler,
+    OutputCaptureSourceState, ToplevelCaptureSourceHandler, ToplevelCaptureSourceState,
+};
+use smithay::wayland::image_copy_capture::{
+    BufferConstraints, CaptureFailureReason, DmabufConstraints, Frame, FrameRef,
+    ImageCopyCaptureHandler, ImageCopyCaptureState, Session, SessionRef,
+};
+use smithay::wayland::shm::{with_buffer_contents, with_buffer_contents_mut};
+use std::time::{Duration, Instant};
+
+pub(crate) const FORMATS: [Format; 4] = [
+    Format::Argb8888,
+    Format::Xrgb8888,
+    Format::Abgr8888,
+    Format::Xbgr8888,
+];
+pub(crate) const PLANE_FORMATS: [Fourcc; 4] = [
+    Fourcc::Argb8888,
+    Fourcc::Xrgb8888,
+    Fourcc::Abgr8888,
+    Fourcc::Xbgr8888,
+];
+const DEPTH: i32 = 4;
+const STARTING: Duration = Duration::from_secs(2);
+
+#[derive(Clone)]
+enum Subject {
+    Monitor(WeakOutput),
+    Window(u64),
+}
+
+struct Known {
+    session: Session,
+    subject: Subject,
+    drawn: Option<u64>,
+    since: Instant,
+}
+
+#[derive(Default)]
+pub struct Captures {
+    known: Vec<Known>,
+    waiting: Vec<(SessionRef, Frame)>,
+    pub(crate) planes: Option<DmabufConstraints>,
+}
+
+struct View {
+    monitor: Name,
+    size: Size<i32, Physical>,
+    scale: f64,
+    drawn: u64,
+}
+
+fn fill(
+    renderer: &mut GlesRenderer,
+    buffer: &WlBuffer,
+    elements: &[Element],
+    size: Size<i32, Physical>,
+    scale: f64,
+) -> Result<(), String> {
+    let format = with_buffer_contents(buffer, |_, _, about| about.format).map_err(text)?;
+    let order = match format {
+        Format::Argb8888 | Format::Xrgb8888 => Fourcc::Argb8888,
+        _ => Fourcc::Abgr8888,
+    };
+    let area: Rectangle<i32, Buffer> = Rectangle::from_size((size.w, size.h).into());
+    let mut texture: GlesTexture = renderer
+        .create_buffer(Fourcc::Abgr8888, area.size)
+        .map_err(text)?;
+    let mut target = renderer.bind(&mut texture).map_err(text)?;
+    OutputDamageTracker::new(size, scale, Transform::Normal)
+        .render_output(renderer, &mut target, 0, elements, BACKGROUND)
+        .map_err(text)?;
+    let copy = renderer
+        .copy_framebuffer(&target, area, order)
+        .map_err(text)?;
+    let pixels = renderer.map_texture(&copy).map_err(text)?;
+    let filled = with_buffer_contents_mut(buffer, |start, length, about| {
+        let number = |value: i32| usize::try_from(value).unwrap_or_default();
+        let row = number(size.w * DEPTH).max(1);
+        for (at, line) in pixels.chunks_exact(row).enumerate() {
+            let offset = number(about.offset) + at * number(about.stride);
+            if offset + row > length {
+                return Err("the buffer is too small");
+            }
+            #[allow(unsafe_code)]
+            unsafe {
+                std::ptr::copy_nonoverlapping(line.as_ptr(), start.add(offset), row);
+            }
+        }
+        Ok(())
+    });
+    filled.map_err(text)?.map_err(str::to_owned)
+}
+
+fn draw(
+    renderer: &mut GlesRenderer,
+    buffer: &WlBuffer,
+    elements: &[Element],
+    size: Size<i32, Physical>,
+    scale: f64,
+) -> Result<(), String> {
+    let Ok(dmabuf) = get_dmabuf(buffer) else {
+        return fill(renderer, buffer, elements, size, scale);
+    };
+    let mut dmabuf = dmabuf.clone();
+    let mut target = renderer.bind(&mut dmabuf).map_err(text)?;
+    let mut tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
+    let drawn = tracker
+        .render_output(renderer, &mut target, 0, elements, BACKGROUND)
+        .map_err(text)?;
+    drawn.sync.wait().map_err(text)
+}
+
+impl State {
+    fn view(&self, subject: &Subject) -> Option<View> {
+        match subject {
+            Subject::Monitor(output) => {
+                let monitor = self.monitor_with(&output.upgrade()?)?;
+                Some(View {
+                    monitor: monitor.name.clone(),
+                    size: monitor.shown_size(),
+                    scale: monitor.scale(),
+                    drawn: monitor.drawn,
+                })
+            }
+            Subject::Window(id) => {
+                let pane = self.panes.iter().find(|pane| pane.id == *id)?;
+                let monitor = self.monitor_of(pane.space);
+                let size = pane.window.geometry().size;
+                Some(View {
+                    monitor: monitor.name.clone(),
+                    size: size.to_physical_precise_round(monitor.scale()),
+                    scale: monitor.scale(),
+                    drawn: monitor.drawn,
+                })
+            }
+        }
+    }
+
+    fn constraints(&self, size: Size<i32, Physical>) -> BufferConstraints {
+        BufferConstraints {
+            size: (size.w, size.h).into(),
+            shm: FORMATS.to_vec(),
+            dma: self.captures.planes.clone(),
+        }
+    }
+
+    fn capture(
+        &mut self,
+        subject: &Subject,
+        view: &View,
+        has_pointer: bool,
+        buffer: &WlBuffer,
+    ) -> Result<(), String> {
+        let gone = "there is nothing to capture";
+        self.with_renderer(|state, renderer| {
+            let elements = match subject {
+                Subject::Monitor(_) => {
+                    let monitor = state.monitor_named(&view.monitor).ok_or(gone)?;
+                    if has_pointer {
+                        state.elements(renderer, monitor)
+                    } else {
+                        state.scene(renderer, monitor)
+                    }
+                }
+                Subject::Window(id) => {
+                    let mut panes = state.panes.iter();
+                    let pane = panes.find(|pane| pane.id == *id).ok_or(gone)?;
+                    state.window_alone(renderer, pane, view.scale)
+                }
+            };
+            draw(renderer, buffer, &elements, view.size, view.scale)
+        })
+    }
+
+    pub(crate) fn take_captures(&mut self) {
+        if self.captures.waiting.is_empty() {
+            return;
+        }
+        for (session, frame) in std::mem::take(&mut self.captures.waiting) {
+            let mut known = self.captures.known.iter();
+            let Some(at) = known.position(|known| known.session == session) else {
+                frame.fail(CaptureFailureReason::Stopped);
+                continue;
+            };
+            let known = &self.captures.known[at];
+            let subject = known.subject.clone();
+            let drawn = known.drawn.filter(|_| known.since.elapsed() > STARTING);
+            let Some(view) = self.view(&subject) else {
+                frame.fail(CaptureFailureReason::Stopped);
+                self.captures.known.remove(at);
+                continue;
+            };
+            let is_hidden = self.is_locked() && matches!(subject, Subject::Window(_));
+            if drawn == Some(view.drawn) || is_hidden {
+                self.captures.waiting.push((session, frame));
+                continue;
+            }
+            let size = (view.size.w, view.size.h).into();
+            let agreed = session.current_constraints();
+            if agreed.is_none_or(|agreed| agreed.size != size) {
+                session.update_constraints(self.constraints(view.size));
+                frame.fail(CaptureFailureReason::BufferConstraints);
+                continue;
+            }
+            self.captures.known[at].drawn = Some(view.drawn);
+            match self.capture(&subject, &view, session.draw_cursor(), &frame.buffer()) {
+                Ok(()) => {
+                    let all = vec![Rectangle::from_size(size)];
+                    frame.success(Transform::Normal, all, self.clock.now());
+                }
+                Err(error) => {
+                    eprintln!("zestwm: {}: no picture: {error}", view.monitor);
+                    frame.fail(CaptureFailureReason::Unknown);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn drop_captures(&mut self) {
+        let known = std::mem::take(&mut self.captures.known);
+        let is_there = |known: &Known| self.view(&known.subject).is_some();
+        self.captures.known = known.into_iter().filter(is_there).collect();
+    }
+
+    pub(crate) fn announce(&mut self, window: &Window) {
+        let (title, app) = names(window);
+        let list = &mut self.protocols.windows;
+        let handle = list.new_toplevel::<Self>(title, app);
+        let id = self.pane(window).map(|pane| pane.id);
+        if let Some(id) = id {
+            handle.user_data().insert_if_missing_threadsafe(|| id);
+        }
+        if let Some(pane) = self.pane_mut(window) {
+            pane.handle = Some(handle);
+        }
+    }
+
+    pub(crate) fn tell_names_of(&self, surface: &WlSurface) {
+        let Some(pane) = self.pane_of(surface) else {
+            return;
+        };
+        let Some(handle) = &pane.handle else {
+            return;
+        };
+        let (title, app) = names(&pane.window);
+        if handle.title() == title && handle.app_id() == app {
+            return;
+        }
+        handle.send_title(&title);
+        handle.send_app_id(&app);
+        handle.send_done();
+    }
+
+    fn subject_of(&self, source: &ImageCaptureSource) -> Option<Subject> {
+        source.user_data().get::<Subject>().cloned()
+    }
+}
+
+impl ImageCopyCaptureHandler for State {
+    fn image_copy_capture_state(&mut self) -> &mut ImageCopyCaptureState {
+        &mut self.protocols.capture
+    }
+
+    fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
+        let view = self.view(&self.subject_of(source)?)?;
+        Some(self.constraints(view.size))
+    }
+
+    fn new_session(&mut self, session: Session) {
+        if let Some(subject) = self.subject_of(&session.source()) {
+            self.captures.known.push(Known {
+                session,
+                subject,
+                drawn: None,
+                since: Instant::now(),
+            });
+        }
+    }
+
+    fn frame(&mut self, session: &SessionRef, frame: Frame) {
+        self.captures.waiting.push((session.clone(), frame));
+    }
+
+    fn frame_aborted(&mut self, frame: FrameRef) {
+        self.captures.waiting.retain(|(_, known)| *known != frame);
+    }
+
+    fn session_destroyed(&mut self, session: SessionRef) {
+        self.captures.waiting.retain(|(known, _)| *known != session);
+        self.captures.known.retain(|known| known.session != session);
+    }
+}
+
+impl ImageCaptureSourceHandler for State {}
+
+impl OutputCaptureSourceHandler for State {
+    fn output_capture_source_state(&mut self) -> &mut OutputCaptureSourceState {
+        &mut self.protocols.monitor_sources
+    }
+
+    fn output_source_created(&mut self, source: ImageCaptureSource, output: &Output) {
+        let subject = Subject::Monitor(output.downgrade());
+        source.user_data().insert_if_missing_threadsafe(|| subject);
+    }
+}
+
+impl ToplevelCaptureSourceHandler for State {
+    fn toplevel_capture_source_state(&mut self) -> &mut ToplevelCaptureSourceState {
+        &mut self.protocols.window_sources
+    }
+
+    fn toplevel_source_created(
+        &mut self,
+        source: ImageCaptureSource,
+        window: ForeignToplevelHandle,
+    ) {
+        if let Some(id) = window.user_data().get::<u64>() {
+            let subject = Subject::Window(*id);
+            source.user_data().insert_if_missing_threadsafe(|| subject);
+        }
+    }
+}
+
+impl ForeignToplevelListHandler for State {
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
+        &mut self.protocols.windows
+    }
+}

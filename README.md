@@ -2,29 +2,63 @@
 
 Tiling Wayland compositor, written in Rust with [Smithay](https://github.com/Smithay/smithay).
 
-It runs in a window of another Wayland session. It cannot run on the screens by itself yet.
+It runs on the screens as a session of its own, in a window of another session, or without screens for tests.
 
 | Program | Task |
 | --- | --- |
 | `zestwm` | The compositor |
 | `zwmctl` | Lists windows, screens and settings, and controls `zestwm` |
 
+`zestwm COMMAND` starts a program in the session.
+
+## Start
+
+- Login screen: choose `zestwm`. The package installs `share/wayland-sessions/zestwm.desktop`
+- Text console: run `zestwm`
+- In another session: run `zestwm`. It opens a window
+
+`journalctl -b -t zestwm` shows the messages of a session that was started from the login screen. Ctrl+Alt+F1 to F12 change to another console.
+
+A session on the screens starts `graphical-session.target` of systemd, so services of the user that belong to it start as well.
+
+## Install
+
+Packages for 64-bit Intel and AMD are on the [releases page](https://github.com/lemonxah/zestwm/releases).
+
+| System | Install |
+| --- | --- |
+| Arch | `zestwm` in the AUR |
+| Ubuntu 24.04 and 26.04 | `sudo add-apt-repository ppa:lemonxah/tools`, then `sudo apt install zestwm` |
+| Debian 12 and 13 | the `.deb` for that version |
+| Fedora | the `.rpm` |
+| Others | the AppImage, or the tarball: unpack it and run `./install.sh`, which copies the programs to `~/.local/bin` |
+
+The AppImage also runs `zwmctl` when a link to it has that name. Outside the other packages, X11 programs need `Xwayland` from the system.
+
 ## Build
 
-Needs Rust 1.97, `libxkbcommon`, `libdrm`, `mesa` or another EGL driver, and `xorg-xwayland` for X11 programs. The folder of [zestshell](https://github.com/lemonxah/zestshell) has to be beside this one, for its settings protocol.
+Needs Rust 1.97, the development files of `libxkbcommon`, `libinput`, `libseat`, `libudev` and `libgbm`, an EGL driver such as `mesa`, and `Xwayland` for X11 programs.
 
 ```
 just build
 just run
 ```
 
-`zestwm COMMAND` starts a program in the session.
+`just install` builds the Arch package from this folder and installs it with pacman. `just uninstall` removes it. On other distributions, `just install-files` copies the programs to `/usr/local`.
+
+`crates/settings-protocol` is a copy from [zestshell](https://github.com/lemonxah/zestshell). `just sync-settings` updates it from a zestshell folder beside this one.
 
 ## Windows
 
-- Tiled: a new window splits the longer side of the window with focus
+- Tiled: a new window splits the longer side of the window with focus. Drag the border between two windows to change their sizes
 - Floating: dialogs and windows with a fixed size float by themselves
 - Fullscreen: one window at a time. It goes back to its place afterwards. Windows of other programs open behind it, windows of the same program in front of it
+
+## Workspaces and screens
+
+Each screen shows one workspace. A workspace belongs to the screen that has it in `workspaces`, or else to the screen on which it was opened first. If a screen is disconnected, its workspaces go to another screen, and come back with it.
+
+Bars, launchers, wallpapers and lock screens work through layer-shell and session-lock. If the lock screen crashes, the screens stay locked and black. Start a lock screen again from another console to unlock them.
 
 ## Shortcuts
 
@@ -37,9 +71,38 @@ While `zestwm` runs in a window, Alt takes the place of Super.
 | Super+F | Fullscreen on or off |
 | Super+X | Floating on or off |
 | Super+arrow | Go to the window in that direction |
+| Super+Shift+C | Pick a colour and copy it |
 | Super+M | End the session |
-| Super+left button | Move a floating window |
-| Super+right button | Resize a floating window |
+| Super+Shift+arrow | Move the window in that direction |
+| Super+1 to 9 | Go to a workspace |
+| Super+Shift+1 to 9 | Move the window to a workspace |
+| Alt+Tab | Go to the next window |
+| Super+Tab | Go to the window before |
+| Super+J | Put two windows beside or below each other |
+| Super+left button | Move a window. A tiled window changes places with the one it is dropped on |
+| Super+right button | Resize a window |
+
+## Colour picker
+
+The picture on the screen stands still while you pick. A lens shows the pixels around the pointer and the colour of the one in the middle.
+
+| Keys | Action |
+| --- | --- |
+| Left button, Return, Space | Take the colour |
+| Arrows, `h` `j` `k` `l` | Move by one pixel, with Shift by ten |
+| Mouse wheel, `+` `-` | Change the magnification |
+| Right button, Escape | Stop without a colour |
+
+`Super+Shift+C` copies the colour. `zwmctl pick` prints it, and waits until it is picked:
+
+```
+zwmctl pick
+zwmctl pick rgb copy
+```
+
+The formats are `hex`, `rgb`, `hsl`, `hsv` and `cmyk`. With `copy` the colour is also copied. If nothing is picked, `zwmctl` ends with status 1.
+
+The text in the label uses the `monospace` font of fontconfig. Without the program `fc-match` there is no label.
 
 ## Settings
 
@@ -54,6 +117,7 @@ border = 2
 active = "#00d9fb"
 inactive = "#3d494c"
 focus-follows-mouse = true
+resize-on-border = true
 
 [keyboard]
 layout = "us"
@@ -61,15 +125,44 @@ variant = ""
 options = ""
 repeat-delay = 600
 repeat-rate = 25
+repeated-shortcuts = "Super+F11, Super+F12"
+locked-shortcuts = "Super+F10"
+
+[pointer]
+hardware-cursor = false
+speed = 0
+acceleration = true
+natural-scroll = false
+tap = true
+
+[picker]
+format = "hex"
+zoom = 10
+size = 200
 
 [shortcuts]
 close = "Super+Q"
 
 [commands]
 "Super+E" = "zestfiles"
+
+[startup]
+bar = "zestshell"
+
+[environment]
+QT_QPA_PLATFORMTHEME = "xdgdesktopportal"
+
+[rules]
+discord = 7
 ```
 
-The names for `[shortcuts]` are in `zwmctl options`. An empty text turns a shortcut off.
+- The names for `[shortcuts]` are in `zwmctl options`. An empty text turns a shortcut off
+- `repeated-shortcuts` repeat while the keys are held. `locked-shortcuts` also work while the screen is locked, as do media keys
+- `speed` is between -100 and 100
+- `hardware-cursor` lets the graphics card draw the pointer
+- `[startup]` has the programs that start with the session, each with a name
+- `[environment]` has variables for the programs that `zestwm` starts and for services of the user
+- `[rules]` has the workspace for new windows of an app. The name is the class in `zwmctl clients`, in upper or lower case. A window that opens on another workspace does not take the focus
 
 ### Displays
 
@@ -84,20 +177,47 @@ mode = "2560x1440@120"
 scale = 1.25
 rotation = 90
 vrr = false
+workspaces = [1, 2, 3]
 ```
 
-- These settings are read and checked, but not used yet, because `zestwm` only runs in a window
+- In a window these settings are not used
+- `vrr` is read, but not used yet
 - `arrangement` has the rows of screens from top to bottom, each from left to right. A screen that is missing is added to the last row
 - Without `main`, or when that screen is not connected, the largest screen is the main screen
 - Without `mode`, or when the screen does not have this mode, the screen chooses it
 - `scale` is between 0.5 and 4, and `rotation` is 0, 90, 180 or 270 degrees clockwise
 - If every connected screen is off, the main screen stays on
 
-The settings app of zestshell shows the same settings while `zestwm` runs, after this file is installed:
+The settings app of zestshell shows the same settings while `zestwm` runs. The packages install the file it needs for this, `share/zestshell/settings/zestwm.toml`.
+
+## Screenshots and screen sharing
+
+`grim` and other programs with `ext-image-copy-capture` take pictures. `zwmctl screenshot FILE` does so without another program.
+
+Screen sharing needs PipeWire, `xdg-desktop-portal`, `xdg-desktop-portal-wlr` and `slurp`. The package has the settings for them:
+
+- `share/xdg-desktop-portal/zestwm-portals.conf` chooses the portals
+- `/etc/xdg/xdg-desktop-portal-wlr/zestwm` starts `zwmctl share` to choose what to share. A click on a window shares the window. A click beside the windows, or on the bar, shares the screen. Escape stops
+
+`xdg-desktop-portal-wlr` 0.8.4 loses its connection if a program pauses and continues a stream while nothing on the screen changes. Its development version has a fix.
+
+## Without screens
 
 ```
-install -Dm644 data/settings/zestwm.toml ~/.local/share/zestshell/settings/zestwm.toml
+zestwm --headless [--config FILE] [WIDTHxHEIGHT[@RATE]...] [-- COMMAND]
+zestwm --headless 1920x1080 2560x1440@120 -- foot
 ```
+
+Each size is one screen, `HEADLESS-1` and so on. Without a size there is one of 1920x1080. The name of the display is printed on the first line. `zwmctl input` moves the pointer and strikes keys, and `zwmctl screenshot` shows the result:
+
+```
+zwmctl -i wayland-2 input key Super+Return
+zwmctl -i wayland-2 input point 400 300
+zwmctl -i wayland-2 input click left
+zwmctl -i wayland-2 screenshot picture.png
+```
+
+It draws with the graphics card, or with the software driver of Mesa if there is none. The session does not start services of the user or the programs of `[startup]`.
 
 ## zwmctl
 
@@ -117,19 +237,36 @@ The socket is `$XDG_RUNTIME_DIR/zestwm/<display>.sock`, and its path is in `ZEST
 
 ## Limits
 
-- One screen, the window it runs in
-- No workspaces
-- No bars, wallpapers or lock screens, because layer-shell and session-lock are missing
-- No screen sharing
-- No HDR and no variable refresh rate
-- The pointer cannot turn further than the edge of the window in games
+- No HDR, no 10-bit colour and no variable refresh rate
+- No animations, shadows, blur or rounded corners
+- One graphics card
+- Pointers with an animated picture stand still, and there is no picture below the pointer while something is dragged
+- In a window of another session, the pointer cannot turn further than the edge of the window in games
 
 ## Tests
 
 ```
 just check
 just test
+just test-vm
 ```
+
+`just test-vm` starts the session on the screens of virtual machines, and needs QEMU with KVM and ImageMagick. The first run downloads an image of Arch Linux to `target/vm`. `just test-vm console` runs one scenario.
+
+## Releases
+
+```
+just release --alpha
+just release --beta
+just release
+```
+
+Each one picks the next version, tags it and pushes. GitHub Actions then runs the tests, builds the AppImage, the tarball and the Debian and RPM packages, and publishes them on the releases page. If one of them fails, nothing is published. A version such as `0.2.0` can be added, and `--dry-run` shows the next version without releasing it. Text in `pkg/notes/v<version>.md` becomes the release notes.
+
+- A stable release also goes to the AUR, after GitHub has published it. `just aur` does this step alone
+- `just ppa` signs the source package and uploads it to the [Ubuntu PPA](https://launchpad.net/~lemonxah/+archive/ubuntu/tools). `just ppa --rev 2` uploads the same version again
+- `just packages` builds all packages in containers, with Podman or Docker, into `target/packages`
+- `pkg/deb/test-source-build.sh ubuntu:24.04` tries the build of the PPA on this computer
 
 ## Licence
 
