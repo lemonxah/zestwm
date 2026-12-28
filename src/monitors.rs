@@ -132,6 +132,11 @@ fn distance(area: Area, at: Point<f64, Logical>) -> f64 {
     outside(at.x, area.loc.x, area.size.w).hypot(outside(at.y, area.loc.y, area.size.h))
 }
 
+pub(crate) fn around(areas: &[Area]) -> Area {
+    let areas = areas.iter().copied();
+    areas.reduce(Area::merge).unwrap_or_default()
+}
+
 pub fn keep_inside(areas: &[Area], to: Point<f64, Logical>) -> Point<f64, Logical> {
     if areas.iter().any(|area| area.to_f64().contains(to)) {
         return to;

@@ -70,6 +70,10 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1,
 };
+use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
+    self, ZwlrScreencopyFrameV1,
+};
+use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
 use zestwm::state::{Client, State};
 use zestwm::tree::Area;
 use zestwm::windows::Mode;
@@ -105,6 +109,7 @@ pub struct Seen {
     pub is_lock_refused: bool,
     pub listed: Vec<Listed>,
     pub capture: Capture,
+    pub copy: Copied,
     pub colours: Colours,
 }
 
@@ -134,6 +139,14 @@ pub struct Capture {
     pub is_stopped: bool,
 }
 
+#[derive(Default)]
+pub struct Copied {
+    pub shared: Option<(Format, u32, u32, u32)>,
+    pub is_whole: bool,
+    pub is_ready: bool,
+    pub is_failed: bool,
+}
+
 pub struct App {
     pub connection: Connection,
     pub queue: EventQueue<Seen>,
@@ -148,6 +161,7 @@ pub struct App {
     pub captures: ExtImageCopyCaptureManagerV1,
     pub monitor_sources: ExtOutputImageCaptureSourceManagerV1,
     pub window_sources: ExtForeignToplevelImageCaptureSourceManagerV1,
+    pub copies: ZwlrScreencopyManagerV1,
 }
 
 pub struct Panel {
@@ -287,6 +301,7 @@ impl App {
                 &own,
                 (),
             ),
+            copies: registry.bind(find("zwlr_screencopy_manager_v1").0, 3, &own, ()),
             pointer,
             connection,
             queue,
@@ -736,6 +751,30 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for Seen {
     }
 }
 
+impl Dispatch<ZwlrScreencopyFrameV1, ()> for Seen {
+    fn event(
+        seen: &mut Self,
+        _: &ZwlrScreencopyFrameV1,
+        event: zwlr_screencopy_frame_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_screencopy_frame_v1::Event::Buffer {
+                format: WEnum::Value(format),
+                width,
+                height,
+                stride,
+            } => seen.copy.shared = Some((format, width, height, stride)),
+            zwlr_screencopy_frame_v1::Event::BufferDone => seen.copy.is_whole = true,
+            zwlr_screencopy_frame_v1::Event::Ready { .. } => seen.copy.is_ready = true,
+            zwlr_screencopy_frame_v1::Event::Failed => seen.copy.is_failed = true,
+            _ => {}
+        }
+    }
+}
+
 impl Dispatch<ExtSessionLockV1, ()> for Seen {
     fn event(
         seen: &mut Self,
@@ -775,6 +814,7 @@ impl Dispatch<ExtSessionLockSurfaceV1, ()> for Seen {
 }
 
 delegate_noop!(Seen: ignore ZwlrLayerShellV1);
+delegate_noop!(Seen: ignore ZwlrScreencopyManagerV1);
 delegate_noop!(Seen: ignore ExtImageCopyCaptureManagerV1);
 delegate_noop!(Seen: ignore ExtOutputImageCaptureSourceManagerV1);
 delegate_noop!(Seen: ignore ExtForeignToplevelImageCaptureSourceManagerV1);

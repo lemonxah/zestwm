@@ -336,6 +336,7 @@ impl State {
             })
             .map_err(text)?;
         state.offer_colours();
+        state.offer_copies();
         state.resize(size, scale);
         Ok(state)
     }
@@ -643,6 +644,7 @@ impl State {
             self.draw_headless();
         }
         self.take_captures();
+        self.take_copies();
         if let Err(error) = self.display.flush_clients() {
             eprintln!("zestwm: {error}");
         }

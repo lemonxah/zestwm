@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: appimage, run: pkg/appimage/build-appimage.sh }
+          - { name: tarball, run: pkg/tarball/build-tarball.sh }
           - { name: deb-debian12, run: "pkg/deb/build-deb.sh debian:12" }
           - { name: deb-debian13, run: "pkg/deb/build-deb.sh debian:13" }
           - { name: rpm, run: pkg/rpm/build-rpm.sh }

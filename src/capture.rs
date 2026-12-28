@@ -1,6 +1,7 @@
 use crate::control::names;
 use crate::monitors::Name;
 use crate::render::{BACKGROUND, Element, Viewer};
+use crate::screencopy::Copy;
 use crate::state::State;
 use crate::text;
 use smithay::backend::allocator::Fourcc;
@@ -40,7 +41,7 @@ pub(crate) const PLANE_FORMATS: [Fourcc; 4] = [
     Fourcc::Abgr8888,
     Fourcc::Xbgr8888,
 ];
-const DEPTH: i32 = 4;
+pub(crate) const DEPTH: i32 = 4;
 const STARTING: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
@@ -60,6 +61,7 @@ struct Known {
 pub struct Captures {
     known: Vec<Known>,
     waiting: Vec<(SessionRef, Frame)>,
+    pub(crate) copies: Vec<Copy>,
     pub(crate) planes: Option<DmabufConstraints>,
 }
 
@@ -70,33 +72,54 @@ struct View {
     drawn: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Shot {
+    pub(crate) size: Size<i32, Physical>,
+    pub(crate) scale: f64,
+    pub(crate) turn: Transform,
+    pub(crate) part: Rectangle<i32, Buffer>,
+}
+
+impl Shot {
+    pub(crate) fn whole(size: Size<i32, Physical>, scale: f64, turn: Transform) -> Self {
+        Self {
+            size,
+            scale,
+            turn,
+            part: Rectangle::from_size((size.w, size.h).into()),
+        }
+    }
+
+    fn tracker(&self) -> OutputDamageTracker {
+        OutputDamageTracker::new(self.size, self.scale, self.turn)
+    }
+}
+
 fn fill(
     renderer: &mut GlesRenderer,
     buffer: &WlBuffer,
     elements: &[Element],
-    size: Size<i32, Physical>,
-    scale: f64,
+    shot: &Shot,
 ) -> Result<(), String> {
     let format = with_buffer_contents(buffer, |_, _, about| about.format).map_err(text)?;
     let order = match format {
         Format::Argb8888 | Format::Xrgb8888 => Fourcc::Argb8888,
         _ => Fourcc::Abgr8888,
     };
-    let area: Rectangle<i32, Buffer> = Rectangle::from_size((size.w, size.h).into());
     let mut texture: GlesTexture = renderer
-        .create_buffer(Fourcc::Abgr8888, area.size)
+        .create_buffer(Fourcc::Abgr8888, (shot.size.w, shot.size.h).into())
         .map_err(text)?;
     let mut target = renderer.bind(&mut texture).map_err(text)?;
-    OutputDamageTracker::new(size, scale, Transform::Normal)
+    shot.tracker()
         .render_output(renderer, &mut target, 0, elements, BACKGROUND)
         .map_err(text)?;
     let copy = renderer
-        .copy_framebuffer(&target, area, order)
+        .copy_framebuffer(&target, shot.part, order)
         .map_err(text)?;
     let pixels = renderer.map_texture(&copy).map_err(text)?;
     let filled = with_buffer_contents_mut(buffer, |start, length, about| {
         let number = |value: i32| usize::try_from(value).unwrap_or_default();
-        let row = number(size.w * DEPTH).max(1);
+        let row = number(shot.part.size.w * DEPTH).max(1);
         for (at, line) in pixels.chunks_exact(row).enumerate() {
             let offset = number(about.offset) + at * number(about.stride);
             if offset + row > length {
@@ -112,19 +135,18 @@ fn fill(
     filled.map_err(text)?.map_err(str::to_owned)
 }
 
-fn draw(
+pub(crate) fn draw(
     renderer: &mut GlesRenderer,
     buffer: &WlBuffer,
     elements: &[Element],
-    size: Size<i32, Physical>,
-    scale: f64,
+    shot: &Shot,
 ) -> Result<(), String> {
     let Ok(dmabuf) = get_dmabuf(buffer) else {
-        return fill(renderer, buffer, elements, size, scale);
+        return fill(renderer, buffer, elements, shot);
     };
     let mut dmabuf = dmabuf.clone();
     let mut target = renderer.bind(&mut dmabuf).map_err(text)?;
-    let mut tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
+    let mut tracker = shot.tracker();
     let drawn = tracker
         .render_output(renderer, &mut target, 0, elements, BACKGROUND)
         .map_err(text)?;
@@ -189,7 +211,8 @@ impl State {
                     state.window_alone(renderer, pane, view.scale)
                 }
             };
-            draw(renderer, buffer, &elements, view.size, view.scale)
+            let shot = Shot::whole(view.size, view.scale, Transform::Normal);
+            draw(renderer, buffer, &elements, &shot)
         })
     }
 

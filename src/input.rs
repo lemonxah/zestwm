@@ -1,5 +1,5 @@
 use crate::binds::{Action, Keys, Shortcut, is_main_held};
-use crate::monitors::keep_inside;
+use crate::monitors::{around, keep_inside};
 use crate::picker::Wish;
 use crate::state::{State, root};
 use crate::windows::Edges;
@@ -44,9 +44,10 @@ impl State {
                 self.key(event.key_code(), event.state(), event.time());
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let area = self.main_monitor().area;
-                let at = event.position_transformed(area.size) + area.loc.to_f64();
-                self.point(at, event.time());
+                let areas = self.areas();
+                let whole = around(&areas);
+                let at = event.position_transformed(whole.size) + whole.loc.to_f64();
+                self.point(keep_inside(&areas, at), event.time());
             }
             InputEvent::PointerMotion { event } => {
                 self.push(event.delta(), event.delta_unaccel(), event.time());

@@ -31,9 +31,18 @@ Packages for 64-bit Intel and AMD are on the [releases page](https://github.com/
 | Ubuntu 24.04 and 26.04 | `sudo add-apt-repository ppa:lemonxah/tools`, then `sudo apt install zestwm` |
 | Debian 12 and 13 | the `.deb` for that version |
 | Fedora | the `.rpm` |
-| Others | the AppImage, or the tarball: unpack it and run `./install.sh`, which copies the programs to `~/.local/bin` |
+| Others | the tarball: unpack it and run `sudo ./install.sh` |
 
-The AppImage also runs `zwmctl` when a link to it has that name. Outside the other packages, X11 programs need `Xwayland` from the system.
+### Tarball
+
+`sudo ./install.sh` copies the programs, the entry for the login screen, the systemd target and the portal settings to `/usr/local`, and the settings for screen sharing to `/etc/xdg/xdg-desktop-portal-wlr/zestwm`. `sudo ./install.sh /opt/zestwm` uses another folder than `/usr/local`; the portal and systemd do not look there by themselves.
+
+- Remove: `sudo ./install.sh --uninstall`, with the same folder if one was given. Use the tarball of the installed version
+- Update: run `sudo ./install.sh` of the new version. If `/etc/xdg/xdg-desktop-portal-wlr/zestwm` was changed, it stays as it is
+- Try it without installing: `bin/zestwm` opens a window in the running session
+- If the login screen does not show `zestwm`, it does not look in `/usr/local/share/wayland-sessions`: `sudo ln -s /usr/local/share/wayland-sessions/zestwm.desktop /usr/share/wayland-sessions/`. Delete this link when you remove zestwm
+
+It needs glibc 2.35 or newer and these from the system: `libinput`, `libseat`, `libudev`, `libgbm`, `libxkbcommon`, `libwayland`, EGL and OpenGL ES drivers such as `mesa`, `Xwayland` for X11 programs, and `xdg-desktop-portal-wlr` with `slurp` for screen sharing.
 
 ## Build
 
@@ -338,7 +347,7 @@ just release --beta
 just release
 ```
 
-Each one picks the next version, tags it and pushes. GitHub Actions then runs the tests, builds the AppImage, the tarball and the Debian and RPM packages, and publishes them on the releases page. If one of them fails, nothing is published. A version such as `0.2.0` can be added, and `--dry-run` shows the next version without releasing it. Text in `pkg/notes/v<version>.md` becomes the release notes.
+Each one picks the next version, tags it and pushes. GitHub Actions then runs the tests, builds the tarball and the Debian and RPM packages, and publishes them on the releases page. If one of them fails, nothing is published. A version such as `0.2.0` can be added, and `--dry-run` shows the next version without releasing it. Text in `pkg/notes/v<version>.md` becomes the release notes.
 
 - A stable release also goes to the AUR, after GitHub has published it. `just aur` does this step alone
 - `just ppa` signs the source package and uploads it to the [Ubuntu PPA](https://launchpad.net/~lemonxah/+archive/ubuntu/tools). `just ppa --rev 2` uploads the same version again

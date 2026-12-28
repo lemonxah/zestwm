@@ -50,7 +50,7 @@ uninstall:
 install-files prefix="/usr/local": build
     sudo pkg/stage.sh {{quote(prefix)}}
 
-[doc("Build the AppImage, tarball, Debian and RPM packages in containers: target/packages")]
+[doc("Build the tarball, Debian and RPM packages in containers: target/packages")]
 packages:
     pkg/build-all.sh
 

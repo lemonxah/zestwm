@@ -24,6 +24,7 @@ pub mod picker;
 mod player;
 mod protocols;
 mod render;
+mod screencopy;
 mod screenshot;
 pub mod session;
 pub mod settings;
