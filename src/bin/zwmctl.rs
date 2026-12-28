@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use zestwm::control::{VARIABLE, folder};
 
+const ABOUT_SHARING: &str = "A program asks to see your screen. It sees only what you choose here, until it stops. Escape refuses.";
+
 const USAGE: &str = "\
 Controls zestwm.
 
@@ -29,8 +31,9 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   reload                        Read the settings file again
   screenshot FILE [MONITOR]     Write a PNG picture of a screen. Without MONITOR,
                                 the one with the pointer is used
-  share                         Choose a window or a screen with the mouse and
-                                print it for xdg-desktop-portal-wlr. Needs slurp
+  share                         Choose a screen or a window and print it for
+                                xdg-desktop-portal-wlr. Asks in a dialog of
+                                zestshell, or with slurp if it does not run
   shutdown                      Close all windows, wait until they are closed and
                                 end the session
   shutdown then COMMAND         Also run COMMAND after the session has ended, such
@@ -203,10 +206,80 @@ fn places(told: &Value, kind: &str, id: &str) -> String {
     told.filter_map(line).collect()
 }
 
-fn share(options: &Options) -> Result<(), String> {
-    let (screens, _) = ask(&json!(["monitors"]), options)?;
-    let (windows, _) = ask(&json!(["clients"]), options)?;
-    let known = places(&screens, "Monitor", "name") + &places(&windows, "Window", "identifier");
+fn side(screens: &[&Value], at: usize) -> Option<&'static str> {
+    let is_row = screens.windows(2).all(|pair| {
+        let start = pair[0]["x"].as_i64().zip(pair[0]["width"].as_i64());
+        start
+            .zip(pair[1]["x"].as_i64())
+            .is_some_and(|((x, width), next)| next >= x + width)
+    });
+    let names: &[&str] = match screens.len() {
+        2 => &["left", "right"],
+        3 => &["left", "middle", "right"],
+        _ => &[],
+    };
+    names.get(at).copied().filter(|_| is_row)
+}
+
+fn choices(screens: &Value, windows: &Value) -> Vec<(String, String)> {
+    let word = |one: &Value, name: &str| one[name].as_str().unwrap_or_default().trim().to_owned();
+    let mut shown: Vec<&Value> = screens.as_array().into_iter().flatten().collect();
+    shown.retain(|screen| screen["on"] != false);
+    shown.sort_by_key(|screen| screen["x"].as_i64());
+    let screens = shown.iter().enumerate().map(|(at, screen)| {
+        let name = word(screen, "name");
+        let place = side(&shown, at).map(|side| format!(" ({side})"));
+        let model = [word(screen, "make"), word(screen, "model")].join(" ");
+        let size = format!("{}x{}", screen["width"], screen["height"]);
+        let about = [model.trim(), &size].join(" ");
+        let line = format!(
+            "Whole screen {name}{}: {}",
+            place.unwrap_or_default(),
+            about.trim()
+        );
+        (line, format!("Monitor: {name}"))
+    });
+    let windows = windows.as_array().into_iter().flatten();
+    let windows = windows
+        .filter(|window| window["visible"] != false)
+        .filter_map(|window| {
+            let id = window["identifier"].as_str()?;
+            let title = [word(window, "class"), word(window, "title")].join(": ");
+            let title = title.replace(char::is_control, " ");
+            Some((format!("Window {title}"), format!("Window: {id}")))
+        });
+    screens.chain(windows).collect()
+}
+
+fn ask_in_a_dialog(screens: &Value, windows: &Value) -> Option<Result<String, String>> {
+    let choices = choices(screens, windows);
+    let mut dialog = Command::new("zestshell")
+        .args(["dmenu", "-format", "i", "-no-custom", "-p"])
+        .args(["What do you want to share?", "-mesg", ABOUT_SHARING])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = dialog.stdin.take() {
+        for (line, _) in &choices {
+            writeln!(stdin, "{line}").ok()?;
+        }
+    }
+    let answer = dialog.wait_with_output().ok()?;
+    if !answer.status.success() {
+        let is_closed = answer.stderr.is_empty();
+        return is_closed.then(|| Err("nothing was chosen".into()));
+    }
+    let number: usize = String::from_utf8_lossy(&answer.stdout)
+        .trim()
+        .parse()
+        .ok()?;
+    choices.into_iter().nth(number).map(|(_, told)| Ok(told))
+}
+
+fn ask_with_slurp(screens: &Value, windows: &Value) -> Result<String, String> {
+    let known = places(screens, "Monitor", "name") + &places(windows, "Window", "identifier");
     let problem = |error: std::io::Error| format!("slurp: {error}");
     let mut chooser = Command::new("slurp")
         .args(["-r", "-f", "%l"])
@@ -221,7 +294,17 @@ fn share(options: &Options) -> Result<(), String> {
     if !chosen.status.success() {
         return Err("nothing was chosen".into());
     }
-    say(String::from_utf8_lossy(&chosen.stdout).trim_end()).map(|_| ())
+    Ok(String::from_utf8_lossy(&chosen.stdout)
+        .trim_end()
+        .to_owned())
+}
+
+fn share(options: &Options) -> Result<(), String> {
+    let (screens, _) = ask(&json!(["monitors"]), options)?;
+    let (windows, _) = ask(&json!(["clients"]), options)?;
+    let chosen = ask_in_a_dialog(&screens, &windows)
+        .unwrap_or_else(|| ask_with_slurp(&screens, &windows))?;
+    say(&chosen).map(|_| ())
 }
 
 fn run(words: &[String], options: &Options) -> Result<(), String> {
@@ -295,4 +378,49 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(name: &str, x: i64) -> Value {
+        json!({
+            "name": name, "make": "MSI", "model": "MAG", "on": true,
+            "x": x, "y": 0, "width": 1920, "height": 1080,
+        })
+    }
+
+    #[test]
+    fn the_choices_say_which_screen_and_window_they_are() {
+        let screens = json!([
+            screen("DP-1", 3840),
+            screen("DP-2", 0),
+            screen("DP-3", 1920)
+        ]);
+        let windows = json!([
+            {"identifier": "a1", "class": "firefox", "title": "News\nand more", "visible": true},
+            {"identifier": "b2", "class": "steam", "title": "Steam", "visible": false},
+        ]);
+        let choices = choices(&screens, &windows);
+        let lines: Vec<&str> = choices.iter().map(|(line, _)| line.as_str()).collect();
+        assert_eq!(
+            lines,
+            [
+                "Whole screen DP-2 (left): MSI MAG 1920x1080",
+                "Whole screen DP-3 (middle): MSI MAG 1920x1080",
+                "Whole screen DP-1 (right): MSI MAG 1920x1080",
+                "Window firefox: News and more",
+            ]
+        );
+        assert_eq!(choices[1].1, "Monitor: DP-3");
+        assert_eq!(choices[3].1, "Window: a1");
+    }
+
+    #[test]
+    fn screens_above_each_other_have_no_side() {
+        let (one, two) = (screen("DP-1", 0), screen("DP-2", 0));
+        assert_eq!(side(&[&one, &two], 0), None);
+        assert_eq!(side(&[&one], 0), None);
+    }
 }

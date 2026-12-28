@@ -245,12 +245,13 @@ The settings app of zestshell shows the same settings while `zestwm` runs. The p
 
 ## Screenshots and screen sharing
 
-`grim` and other programs with `ext-image-copy-capture` take pictures. `zwmctl screenshot FILE` does so without another program.
+`grim` and other programs with `ext-image-copy-capture` or `wlr-screencopy` take pictures. `zwmctl screenshot FILE` does so without another program. `wayvr` shows the screens through `wlr-screencopy` and does not ask which screen to share.
 
 Screen sharing needs PipeWire, `xdg-desktop-portal`, `xdg-desktop-portal-wlr` and `slurp`. The package has the settings for them:
 
 - `share/xdg-desktop-portal/zestwm-portals.conf` chooses the portals
-- `/etc/xdg/xdg-desktop-portal-wlr/zestwm` starts `zwmctl share` to choose what to share. A click on a window shares the window. A click beside the windows, or on the bar, shares the screen. Escape stops
+- `/etc/xdg/xdg-desktop-portal-wlr/zestwm` starts `zwmctl share` to choose what to share. It lists the screens and the visible windows in a dialog of zestshell. Escape refuses
+- If zestshell does not run, `zwmctl share` uses `slurp`: a click on a window shares the window, and a click beside the windows, or on the bar, shares the screen
 
 `xdg-desktop-portal-wlr` 0.8.4 loses its connection if a program pauses and continues a stream while nothing on the screen changes. Its development version has a fix.
 
