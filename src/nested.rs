@@ -2,6 +2,7 @@ use crate::buffers::Buffers;
 use crate::lens::font;
 use crate::monitors::Name;
 use crate::render::{BACKGROUND, Viewer};
+use crate::shutdown::run_last;
 use crate::state::State;
 use crate::text;
 use crate::{config, control};
@@ -163,5 +164,8 @@ pub fn run(command: Vec<OsString>) -> Result<(), String> {
         .map_err(text)?;
     state.start_x11(command);
     std::thread::spawn(font);
-    events.run(None, &mut state, State::refresh).map_err(text)
+    let ended = events.run(None, &mut state, State::refresh).map_err(text);
+    let last = state.last_command();
+    drop(state);
+    ended.map(|()| run_last(last))
 }

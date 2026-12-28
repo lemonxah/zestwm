@@ -12,7 +12,7 @@ use crate::looks::{Ghost, PanelLook};
 use crate::monitors::{Monitor, Name, Shown, Space};
 use crate::nested::Nested;
 use crate::picker::Picker;
-use crate::session::run_alone;
+use crate::shutdown::{Shutdown, Started};
 use crate::text;
 use crate::tree::Area;
 use crate::windows::{Drag, Edges, Pane, Waiting};
@@ -188,6 +188,8 @@ pub struct State {
     pub(crate) socket: Option<OsString>,
     pub(crate) picker: Option<Picker>,
     pub(crate) picks: u64,
+    pub(crate) started: Started,
+    pub(crate) shutdown: Option<Shutdown>,
 }
 
 impl State {
@@ -319,6 +321,8 @@ impl State {
             socket: None,
             picker: None,
             picks: 0,
+            started: Started::default(),
+            shutdown: None,
         };
         state
             .handle
@@ -379,6 +383,9 @@ impl State {
         self.shortcuts = shortcuts;
         self.repeated = repeated;
         self.unlocked = unlocked;
+        if had.windows.focus_follows_mouse != self.config.windows.focus_follows_mouse {
+            self.hovered = None;
+        }
         if had.pointer != self.config.pointer {
             self.tune_devices();
             self.redraw = true;
@@ -408,7 +415,9 @@ impl State {
     }
 
     pub fn spawn<S: AsRef<OsStr>>(&self, command: &[S]) {
-        self.command(command).into_iter().for_each(run_alone);
+        self.command(command)
+            .into_iter()
+            .for_each(|command| self.started.run(command));
     }
 
     pub(crate) fn command<S: AsRef<OsStr>>(&self, command: &[S]) -> Option<Command> {

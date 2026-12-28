@@ -226,6 +226,14 @@ impl State {
                 self.reload();
                 self.problem.clone().map_or(Ok(Value::Null), Err)
             }
+            ("shutdown", []) => self.shut_down(None).map(|()| Value::Null),
+            ("shutdown", [word]) if word == "cancel" => {
+                self.cancel_shutdown().map(|()| Value::Null)
+            }
+            ("shutdown", [word, command @ ..]) if word == "then" && !command.is_empty() => {
+                let command = Some(command.join(" "));
+                self.shut_down(command).map(|()| Value::Null)
+            }
             ("dispatch", [action, rest @ ..]) => self.dispatch(action, rest).map(|()| Value::Null),
             _ => Err(format!("{} is not known", words.join(" "))),
         }
@@ -244,6 +252,22 @@ impl State {
         self.configure(config::Config::read(&written)?)?;
         self.written = written;
         Ok(())
+    }
+
+    fn follow_mouse(&mut self, follows: bool) -> Result<(), String> {
+        let id = "windows.focus-follows-mouse";
+        let Some(file) = self.file.clone() else {
+            return self.keyword(id, &follows.to_string());
+        };
+        let is_usual = follows == config::Windows::default().focus_follows_mouse;
+        let value = (!is_usual).then(|| follows.into());
+        let before = config::written(&file).map_err(text)?;
+        let after = config::changed(&before, &[(id.to_owned(), value)])?;
+        if after != before {
+            config::save(&file, &after).map_err(text)?;
+        }
+        self.reload();
+        self.problem.clone().map_or(Ok(()), Err)
     }
 
     fn play(&mut self, words: &[String]) -> Result<(), String> {
@@ -311,6 +335,10 @@ impl State {
             ("screens", [wanted]) if wanted == "on" || wanted == "off" => {
                 self.turn_screens(wanted == "on");
                 Ok(())
+            }
+            ("focus-mode", []) => self.follow_mouse(!self.config.windows.focus_follows_mouse),
+            ("focus-mode", [wanted]) if wanted == "click" || wanted == "pointer" => {
+                self.follow_mouse(wanted == "pointer")
             }
             ("workspace", [number]) => {
                 self.go_to_space(space_number(number)?);

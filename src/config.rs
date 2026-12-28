@@ -61,6 +61,7 @@ pub struct Windows {
     pub inactive: String,
     pub focus_follows_mouse: bool,
     pub resize_on_border: bool,
+    pub over_fullscreen: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -186,6 +187,7 @@ impl Default for Windows {
             inactive: "#3d494c".into(),
             focus_follows_mouse: true,
             resize_on_border: true,
+            over_fullscreen: String::new(),
         }
     }
 }
@@ -261,6 +263,13 @@ impl Switching {
     pub fn name(self) -> &'static str {
         let own = Self::ALL.iter().find(|(known, ..)| *known == self);
         own.map_or("none", |(_, name, _)| name)
+    }
+}
+
+impl Windows {
+    pub fn is_over_fullscreen(&self, app: &str) -> bool {
+        let mut known = self.over_fullscreen.split(',').map(str::trim);
+        !app.is_empty() && known.any(|known| known.eq_ignore_ascii_case(app))
     }
 }
 
@@ -610,6 +619,18 @@ mod tests {
         for wrong in ["ff0000", "#ff00", "#gg0000", "#ff00000"] {
             assert_eq!(colour(wrong), None);
         }
+    }
+
+    #[test]
+    fn apps_are_listed_with_commas() {
+        let is_over = |list: &str, app: &str| {
+            let text = format!("[windows]\nover-fullscreen = \"{list}\"");
+            Config::read(&text).unwrap().windows.is_over_fullscreen(app)
+        };
+        assert!(is_over("steam_app_220, Game", "game"));
+        assert!(is_over("steam_app_220, Game", "steam_app_220"));
+        assert!(!is_over("steam_app_220, Game", "steam"));
+        assert!(!is_over("", ""));
     }
 
     #[test]

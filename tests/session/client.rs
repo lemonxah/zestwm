@@ -3,10 +3,13 @@ use serde_json::Value;
 use smithay::backend::input::InputTime;
 use smithay::desktop::Window;
 use smithay::reexports::calloop::EventLoop;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::Display;
 use smithay::utils::{Logical, Point};
+use std::cell::Cell;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use wayland_client::protocol::wl_buffer::WlBuffer;
@@ -88,6 +91,7 @@ pub struct Seen {
     pub sizes: Vec<(i32, i32)>,
     pub is_fullscreen: Vec<bool>,
     pub is_configured: Vec<bool>,
+    pub asked_to_close: Vec<usize>,
     pub is_locked: bool,
     pub moves: Vec<(f64, f64)>,
     pub places: Vec<(f64, f64)>,
@@ -166,6 +170,21 @@ impl Desk {
         Self { events, state }
     }
 
+    pub fn runs_for(&mut self, longest: Duration) -> bool {
+        let (is_late, late) = (Rc::new(Cell::new(false)), Timer::from_duration(longest));
+        let (told, signal) = (is_late.clone(), self.events.get_signal());
+        let timer = self.events.handle().insert_source(late, move |_, (), _| {
+            told.set(true);
+            signal.stop();
+            TimeoutAction::Drop
+        });
+        self.events
+            .run(None, &mut self.state, State::refresh)
+            .unwrap();
+        self.events.handle().remove(timer.unwrap());
+        is_late.get()
+    }
+
     pub fn turn(&mut self) {
         self.events
             .dispatch(Some(Duration::ZERO), &mut self.state)
@@ -203,6 +222,14 @@ impl Desk {
 
     pub fn at(&self) -> Point<f64, Logical> {
         self.state.pointer.current_location()
+    }
+}
+
+impl Opened {
+    pub fn close(&self) {
+        self.toplevel.destroy();
+        self.role.destroy();
+        self.surface.destroy();
     }
 }
 
@@ -499,6 +526,9 @@ impl Dispatch<XdgToplevel, usize> for Seen {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let xdg_toplevel::Event::Close = event {
+            seen.asked_to_close.push(*id);
+        }
         if let xdg_toplevel::Event::Configure {
             width,
             height,

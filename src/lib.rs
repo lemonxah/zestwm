@@ -27,6 +27,7 @@ mod render;
 mod screenshot;
 pub mod session;
 pub mod settings;
+mod shutdown;
 pub mod state;
 pub mod tree;
 pub mod windows;

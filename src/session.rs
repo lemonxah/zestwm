@@ -1,4 +1,5 @@
 use crate::lens::font;
+use crate::shutdown::run_last;
 use crate::state::State;
 use crate::text;
 use crate::{config, control};
@@ -10,7 +11,7 @@ use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::input::{AccelProfile, Device, DeviceCapability, Libinput};
 use smithay::reexports::wayland_server::Display;
 use std::ffi::OsString;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const SIZE: (i32, i32) = (1280, 800);
@@ -26,6 +27,17 @@ const TOLD: [&str; 5] = [
 ];
 const LEFT_BY_OTHERS: [&str; 2] = ["HYPRLAND_INSTANCE_SIGNATURE", "HYPRLAND_CMD"];
 
+pub(crate) fn is_done_soon(child: &mut Child) -> bool {
+    let end = Instant::now() + PATIENCE;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(LOOK_AGAIN);
+    }
+    true
+}
+
 fn finish(mut command: Command) {
     let name = command.get_program().to_string_lossy().into_owned();
     let started = command.stdin(Stdio::null()).stdout(Stdio::null()).spawn();
@@ -36,15 +48,10 @@ fn finish(mut command: Command) {
             return;
         }
     };
-    let end = Instant::now() + PATIENCE;
-    while matches!(child.try_wait(), Ok(None)) {
-        if Instant::now() > end {
-            eprintln!("zestwm: {name} does not answer");
-            let _ = child.kill();
-            let _ = child.wait();
-            return;
-        }
-        std::thread::sleep(LOOK_AGAIN);
+    if !is_done_soon(&mut child) {
+        eprintln!("zestwm: {name} does not answer");
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -74,7 +81,9 @@ impl State {
     pub(crate) fn begin(&self, command: &[OsString]) {
         let first = self.command(command);
         if self.graphics.is_none() {
-            first.into_iter().for_each(run_alone);
+            first
+                .into_iter()
+                .for_each(|command| self.started.run(command));
             return;
         }
         let Some(tell) = self.command(&["dbus-update-activation-environment"]) else {
@@ -86,9 +95,12 @@ impl State {
             .chain(first)
             .collect();
         let names: Vec<String> = self.config.environment.keys().cloned().collect();
+        let started = self.started.clone();
         std::thread::spawn(move || {
             start_services(tell, &names);
-            programs.into_iter().for_each(run_alone);
+            programs
+                .into_iter()
+                .for_each(|command| started.run(command));
         });
     }
 
@@ -164,16 +176,6 @@ impl State {
     }
 }
 
-pub(crate) fn run_alone(mut command: Command) {
-    let name = command.get_program().to_string_lossy().into_owned();
-    match command.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(error) => eprintln!("zestwm: {name}: {error}"),
-    }
-}
-
 pub fn run(command: Vec<OsString>) -> Result<(), String> {
     let (session, notifier) = LibSeatSession::new().map_err(|error| {
         format!("the screen and the keyboard are not free, start it from the login screen or a console: {error}")
@@ -191,7 +193,8 @@ pub fn run(command: Vec<OsString>) -> Result<(), String> {
     state.start_x11(command);
     std::thread::spawn(font);
     let ended = events.run(None, &mut state, State::refresh).map_err(text);
+    let last = state.last_command();
     drop(state);
     end_services();
-    ended
+    ended.map(|()| run_last(last))
 }

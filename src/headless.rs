@@ -6,6 +6,7 @@ use crate::hdr::{self, Canvas, Glow, Panel};
 use crate::lens::font;
 use crate::monitors::{Name, Shown};
 use crate::render::{BACKGROUND, Viewer, photograph};
+use crate::shutdown::run_last;
 use crate::state::State;
 use crate::text;
 use libloading::Library;
@@ -294,7 +295,10 @@ pub fn run(screens: &[Wanted], file: PathBuf, command: Vec<OsString>) -> Result<
     println!("{}", name.to_string_lossy());
     state.start_x11(command);
     std::thread::spawn(font);
-    events.run(None, &mut state, State::refresh).map_err(text)
+    let ended = events.run(None, &mut state, State::refresh).map_err(text);
+    let last = state.last_command();
+    drop(state);
+    ended.map(|()| run_last(last))
 }
 
 #[cfg(test)]

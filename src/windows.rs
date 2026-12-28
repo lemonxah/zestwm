@@ -360,12 +360,22 @@ impl State {
             .find(|pane| pane.is_fullscreen && pane.space == space)
     }
 
+    fn is_covered(&self, pane: &Pane) -> bool {
+        self.fullscreen_in(pane.space).is_some_and(|full| {
+            full.window != pane.window
+                && (pane.is_tiled() || !is_same_program(&pane.window, &full.window))
+        })
+    }
+
     pub fn is_visible(&self, pane: &Pane) -> bool {
-        self.is_shown(pane.space)
-            && self.fullscreen_in(pane.space).is_none_or(|full| {
-                full.window == pane.window
-                    || (pane.mode == Mode::Floating && is_same_program(&pane.window, &full.window))
-            })
+        self.is_shown(pane.space) && !self.is_covered(pane)
+    }
+
+    fn opens_over_fullscreen(&self, window: &Window, space: u32) -> bool {
+        self.fullscreen_in(space).is_some_and(|full| {
+            let (_, app) = names(&full.window);
+            self.config.windows.is_over_fullscreen(&app) && is_same_program(window, &full.window)
+        })
     }
 
     pub fn front_to_back(&self) -> impl Iterator<Item = &Pane> {
@@ -422,11 +432,9 @@ impl State {
                 .find(|monitor| own.contains_rect(monitor.area))
         };
         let program = || {
-            let full = self.monitors.iter().filter_map(|monitor| {
-                let full = self.fullscreen_in(monitor.space)?;
-                is_same_program(window, &full.window).then_some(monitor)
-            });
-            full.into_iter().next()
+            self.monitors
+                .iter()
+                .find(|monitor| self.opens_over_fullscreen(window, monitor.space))
         };
         let place = || {
             covered()
@@ -464,10 +472,8 @@ impl State {
         let monitor = self.home_of(space);
         let screen = monitor.area;
         let border = self.config.windows.border;
-        let is_over = self
-            .fullscreen_in(space)
-            .is_some_and(|full| is_same_program(window, &full.window));
-        let mut pane = if wants_to_float(window) || (is_over && !wants_fullscreen) {
+        let is_over = !wants_fullscreen && self.opens_over_fullscreen(window, space);
+        let mut pane = if wants_to_float(window) || is_over {
             let content = match window.underlying_surface() {
                 WindowSurface::Wayland(_) => window.geometry().size,
                 WindowSurface::X11(surface) => surface.last_configure().size,
@@ -533,11 +539,7 @@ impl State {
         let is_elsewhere = number != self.active_monitor().space
             && self.parent_of(window).is_none()
             && self.space_by_rule(window) == Some(number);
-        let takes_focus = !is_elsewhere
-            && (wants_fullscreen
-                || self
-                    .fullscreen_in(number)
-                    .is_none_or(|full| is_same_program(window, &full.window)));
+        let takes_focus = !is_elsewhere && (wants_fullscreen || !self.is_covered(&pane));
         self.windows_seen += 1;
         pane.id = self.windows_seen;
         if pane.is_tiled() {

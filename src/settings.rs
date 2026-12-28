@@ -465,10 +465,20 @@ fn rules(config: &Config) -> Page {
             .help("The class that zwmctl clients shows, such as discord."),
         Field::text(RULES.value, "Workspace", "", "").help("Such as 7."),
     ];
+    let fullscreen = vec![
+        Field::text(
+            "windows.over-fullscreen",
+            "Apps that open windows above themselves",
+            &config.windows.over_fullscreen,
+            &config::Windows::default().over_fullscreen,
+        )
+        .help("While the app is in fullscreen, its new windows float above it. Classes from zwmctl clients, separated by commas."),
+    ];
     let groups = vec![
         Group::new("Workspaces of apps", RULES.fields(&config.rules))
             .note("New windows of the app open there. An empty workspace removes the rule."),
         Group::new("Add an app", new),
+        Group::new("Fullscreen", fullscreen),
     ];
     listed("Apps", groups)
 }

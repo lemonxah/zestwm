@@ -122,6 +122,7 @@ opacity = 100
 inactive-opacity = 100
 focus-follows-mouse = true
 resize-on-border = true
+over-fullscreen = "steam_app_220"
 
 [shadow]
 enabled = true
@@ -190,6 +191,7 @@ discord = 7
 - The names for `[shortcuts]` are in `zwmctl options`. An empty text turns a shortcut off
 - `gap` is the space between windows, and `outer-gap` the space to the edges of the screen
 - Windows in fullscreen have no border, rounded corners, shadow or opacity
+- `over-fullscreen` has the apps whose new windows open above their own fullscreen window, on its screen and floating, with commas between them. The names are the same as in `[rules]`. It is empty by default: new windows open on the screen with the pointer, and behind a fullscreen window if there is one. If the program asks for the focus for its new window, as Firefox does, the other window leaves fullscreen. Dialogs always open above their window
 - `[blur]` works behind windows and panels that are not opaque. `vibrancy` makes the blurred colours stronger, and `noise` hides steps between them. Both are in percent
 - `curve` is `smooth`, `gentle`, `overshoot` or `linear`. `windows` is `grow`, `fade` or `none`, for windows that open and close. `workspaces` is `slide`, `slide-vertical`, `fade` or `none`
 - `plain` has the names of panels without blur and animations
@@ -273,9 +275,40 @@ zwmctl --batch "dispatch float 3 ; dispatch move 3 100 100"
 zwmctl events
 ```
 
-`zwmctl --help` lists all commands. `keyword` changes a setting until the file is read again.
+`zwmctl --help` lists all commands. `keyword` changes a setting until the file is read again. `dispatch focus-mode` changes `focus-follows-mouse` and saves it in the file.
 
 The socket is `$XDG_RUNTIME_DIR/zestwm/<display>.sock`, and its path is in `ZESTWM_SOCKET` for programs in the session. A request is one line with a JSON list of words. The answer is one line, `{"ok": ...}` or `{"error": "..."}`. After `["events"]` there is one more line for each change.
+
+### Shutdown
+
+```
+zwmctl shutdown
+zwmctl shutdown then systemctl poweroff
+zwmctl shutdown cancel
+```
+
+`shutdown` asks all windows to close and ends the session when they are closed, so that programs can save their work. `then` runs a command after the session has ended. `dispatch exit` and `Super+M` end the session without asking the programs.
+
+- When windows stay open on another workspace, for example because they ask whether to save, that workspace is shown
+- If no window closes for 60 seconds, the shutdown stops and the session goes on. `shutdown cancel` does this at once. Closed windows stay closed
+- `Super+M` during a shutdown ends the session without waiting longer. The command of `then` still runs
+- Programs that `zestwm` started and that have no window get SIGTERM after the last window has closed. Programs that go on without their window, for example in the tray, get it 2 seconds later. The session ends when they have ended, and after 7 seconds at the latest
+
+`zwmctl shutdown` does not ask whether you are sure. With zestshell, `zestshell confirm` asks first. A shortcut in the settings of zestwm:
+
+```toml
+[commands]
+"Super+Shift+M" = 'zestshell confirm --yes "Log out" --no Cancel "Log out?" && zwmctl shutdown'
+```
+
+The log-out button in `~/.config/zestshell/shell.toml`:
+
+```toml
+[programs]
+log-out = 'zestshell confirm --yes "Log out" --no Cancel "Log out?" && zwmctl shutdown'
+```
+
+If zestshell does not run, nothing is asked and the session goes on. `Super+M` still ends it.
 
 ## Limits
 

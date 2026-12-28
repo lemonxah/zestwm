@@ -188,6 +188,40 @@ fn fullscreen_covers_only_its_own_monitor() {
 }
 
 #[test]
+fn only_listed_apps_open_windows_above_their_fullscreen_window() {
+    let mut desk = two_monitors();
+    let mut game = App::new(&mut desk);
+    desk.point(100.0, 100.0);
+    let opened = game.introduce(&mut desk, |toplevel| toplevel.set_app_id("Game".into()));
+    game.redraw(&mut desk, &opened);
+    let full = desk.focused();
+    opened.toplevel.set_fullscreen(None);
+    game.settle(&mut desk);
+
+    desk.point(1300.0, 400.0);
+    let (_, first) = game.open(&mut desk);
+    assert_eq!(desk.mode(&first), Mode::Tiled);
+    assert_eq!(desk.area(&first), whole(&desk, "main"));
+    assert_eq!(desk.focused(), first);
+
+    let config = Config::read("[windows]\nover-fullscreen = \"other, game\"").unwrap();
+    desk.state.configure(config).unwrap();
+    let launcher = game.introduce(&mut desk, |_| {});
+    game.draw(&mut desk, &launcher, (300, 200));
+    let launcher = desk.focused();
+    assert_eq!(desk.mode(&launcher), Mode::Floating);
+    assert_eq!(space_on(&desk, "left"), 4);
+    assert!(desk.area(&launcher).loc.x < 800);
+    assert!(desk.is_visible(&launcher));
+    assert!(desk.is_fullscreen(&full));
+
+    let mut chat = App::new(&mut desk);
+    let (_, message) = chat.open(&mut desk);
+    assert_eq!(desk.mode(&message), Mode::Tiled);
+    assert!(desk.area(&message).loc.x > 800);
+}
+
+#[test]
 fn windows_of_a_missing_monitor_come_back_with_it() {
     let mut desk = two_monitors();
     let mut app = App::new(&mut desk);

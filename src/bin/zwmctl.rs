@@ -31,6 +31,11 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
                                 the one with the pointer is used
   share                         Choose a window or a screen with the mouse and
                                 print it for xdg-desktop-portal-wlr. Needs slurp
+  shutdown                      Close all windows, wait until they are closed and
+                                end the session
+  shutdown then COMMAND         Also run COMMAND after the session has ended, such
+                                as systemctl poweroff
+  shutdown cancel               Stop waiting and keep the session
   version                       Version of zestwm
   workspaces                    Workspaces with windows or on a screen
 
@@ -40,6 +45,10 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   dispatch float [WINDOW]       Floating on or off
   dispatch focus WINDOW         Go to a window
   dispatch focus-left           Go to the next window. Also -right, -up, -down
+  dispatch focus-mode [click|pointer]
+                                Focus the window that is clicked or the one below
+                                the pointer, and save it. Without a word, change
+                                to the other one
   dispatch focus-monitor NAME   Go to a screen
   dispatch fullscreen [WINDOW]  Fullscreen on or off
   dispatch move WINDOW X Y      Move a floating window

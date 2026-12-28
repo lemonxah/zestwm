@@ -136,12 +136,17 @@ fn other_programs_open_behind_a_fullscreen_game() {
     assert_eq!(desk.focused(), window);
     assert!(desk.is_fullscreen(&window));
     assert!(!desk.is_visible(&message));
-    let launcher = player.introduce(&mut desk, |_| {});
-    player.draw(&mut desk, &launcher, (300, 200));
-    let launcher = window_of(&desk);
-    assert_eq!(desk.mode(&launcher), Mode::Floating);
-    assert!(desk.is_visible(&launcher));
-    assert_eq!(desk.focused(), launcher);
+    let (_, own) = player.open(&mut desk);
+    assert_eq!(desk.mode(&own), Mode::Tiled);
+    assert_eq!(desk.focused(), window);
+    assert!(!desk.is_visible(&own));
+    let dialog = player.introduce(&mut desk, |toplevel| {
+        toplevel.set_parent(Some(&game.toplevel));
+    });
+    player.draw(&mut desk, &dialog, (300, 200));
+    let dialog = window_of(&desk);
+    assert!(desk.is_visible(&dialog));
+    assert_eq!(desk.focused(), dialog);
     assert!(desk.is_fullscreen(&window));
 }
 
@@ -271,6 +276,40 @@ fn new_settings_are_used_at_once() {
     assert_ne!(focused, window);
     desk.point(100.0, 100.0);
     assert_eq!(desk.focused(), focused);
+}
+
+#[test]
+fn zwmctl_changes_what_gives_the_focus() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (_, left) = app.open(&mut desk);
+    let (_, right) = app.open(&mut desk);
+    let click = |desk: &mut Desk, x: f64| {
+        desk.point(x, 400.0);
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            desk.state.press(LEFT_BUTTON, state, InputTime::now());
+        }
+    };
+    desk.point(900.0, 400.0);
+    desk.point(100.0, 400.0);
+    assert_eq!(desk.focused(), left);
+
+    ask(&mut desk, "dispatch focus-mode").unwrap();
+    desk.point(900.0, 400.0);
+    assert_eq!(desk.focused(), left);
+    click(&mut desk, 900.0);
+    assert_eq!(desk.focused(), right);
+
+    ask(&mut desk, "dispatch focus-mode").unwrap();
+    desk.point(100.0, 400.0);
+    assert_eq!(desk.focused(), left);
+
+    for (wanted, follows) in [("click", false), ("click", false), ("pointer", true)] {
+        ask(&mut desk, &format!("dispatch focus-mode {wanted}")).unwrap();
+        let told = ask(&mut desk, "getoption windows.focus-follows-mouse").unwrap();
+        assert_eq!(told["value"], follows);
+    }
+    assert!(ask(&mut desk, "dispatch focus-mode fly").is_err());
 }
 
 #[test]
