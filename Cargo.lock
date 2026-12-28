@@ -2595,7 +2595,7 @@ dependencies = [
 
 [[package]]
 name = "zestwm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "libloading 0.8.9",

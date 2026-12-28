@@ -2,7 +2,7 @@
 %{!?cargo_target:%global cargo_target target}
 
 Name:           zestwm
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Tiling Wayland compositor
 
