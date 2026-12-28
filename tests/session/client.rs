@@ -181,6 +181,10 @@ impl Desk {
         self.state.pane(window).unwrap().area
     }
 
+    pub fn drawn_area(&self, window: &Window) -> Area {
+        self.state.drawn_area(self.state.pane(window).unwrap())
+    }
+
     pub fn mode(&self, window: &Window) -> Mode {
         self.state.pane(window).unwrap().mode
     }

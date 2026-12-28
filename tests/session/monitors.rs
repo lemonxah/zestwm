@@ -1,8 +1,8 @@
-use crate::client::{App, Desk, GAP, ask, inside};
+use crate::client::{App, Desk, GAP, LEFT_BUTTON, ask, inside};
 use serde_json::json;
-use smithay::backend::input::{InputTime, KeyState};
+use smithay::backend::input::{ButtonState, InputTime, KeyState};
 use smithay::output::Mode as Timing;
-use smithay::utils::Rectangle;
+use smithay::utils::{Point, Rectangle};
 use wayland_client::Proxy;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
@@ -109,6 +109,26 @@ fn workspaces_hide_and_show_their_windows() {
     assert_eq!((space_on(&desk, "main"), space_on(&desk, "left")), (1, 5));
     assert!(desk.is_visible(&one));
     assert!(desk.at().x < 800.0);
+}
+
+#[test]
+fn a_tiled_window_is_carried_to_another_monitor() {
+    let mut desk = two_monitors();
+    let mut app = App::new(&mut desk);
+    let (opened, one) = app.open(&mut desk);
+    let start = desk.area(&one);
+    assert!(desk.state.start_drag(&one, LEFT_BUTTON, None));
+    desk.point(400.0, 300.0);
+    app.settle(&mut desk);
+    let carried = desk.drawn_area(&one);
+    assert_eq!(carried.loc, start.loc - Point::from((900, 100)));
+    assert_eq!(desk.area(&one), start);
+    desk.state
+        .press(LEFT_BUTTON, ButtonState::Released, InputTime::now());
+    app.settle(&mut desk);
+    assert_eq!(desk.area(&one), whole(&desk, "left"));
+    assert_eq!(app.seen.sizes[opened.id], inside(whole(&desk, "left")));
+    assert_eq!(desk.focused(), one);
 }
 
 #[test]

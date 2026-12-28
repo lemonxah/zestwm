@@ -50,6 +50,7 @@ pub struct Drag {
     pub start: Point<f64, Logical>,
     pub area: Area,
     pub edges: Option<Edges>,
+    moved: Point<i32, Logical>,
     dividers: Vec<(Split, Divider)>,
 }
 
@@ -144,6 +145,16 @@ fn is_same_program(one: &Window, other: &Window) -> bool {
                 || (one.pid().is_some() && one.pid() == other.pid())
         }
         _ => false,
+    }
+}
+
+impl Drag {
+    fn carries(&self, pane: &Pane) -> Option<Point<i32, Logical>> {
+        let is_carried = self.window == pane.window
+            && self.edges.is_none()
+            && pane.is_tiled()
+            && !pane.is_fullscreen;
+        is_carried.then(|| self.area.loc + self.moved - pane.area.loc)
     }
 }
 
@@ -873,6 +884,7 @@ impl State {
             start,
             area,
             edges,
+            moved: Point::default(),
             dividers,
         });
         true
@@ -893,14 +905,24 @@ impl State {
             .collect()
     }
 
+    pub(crate) fn carried(&self, pane: &Pane) -> Option<Point<i32, Logical>> {
+        self.drag.as_ref()?.carries(pane)
+    }
+
     pub(crate) fn drop_window(&mut self, drag: &Drag) {
-        let Some(from) = self
+        let Some((from, by)) = self
             .pane(&drag.window)
             .filter(|pane| pane.is_tiled() && drag.edges.is_none())
-            .map(|pane| pane.space)
+            .map(|pane| (pane.space, drag.carries(pane)))
         else {
             return;
         };
+        let now = self.now();
+        if let Some(by) = by
+            && let Some(pane) = self.pane_mut(&drag.window)
+        {
+            pane.look.land(by, now);
+        }
         let at = self.pointer_at;
         let to = self.monitor_at(at).space;
         let other = self.window_under(at).cloned();
@@ -911,8 +933,6 @@ impl State {
             && let Some(space) = self.space_mut(from)
         {
             space.tree.swap(&drag.window, &other);
-        } else {
-            return;
         }
         self.arrange();
         self.focus(Some(drag.window.clone()));
@@ -1006,10 +1026,11 @@ impl State {
     }
 
     pub fn drag_to(&mut self, at: Point<f64, Logical>) {
-        let Some(drag) = &self.drag else {
+        let Some(drag) = &mut self.drag else {
             return;
         };
         let moved: Point<i32, Logical> = (at - drag.start).to_i32_round();
+        drag.moved = moved;
         let mut area = drag.area;
         let border = self.config.windows.border;
         let window = drag.window.clone();
@@ -1051,6 +1072,7 @@ impl State {
             return;
         }
         if self.pane(&window).is_none_or(Pane::is_tiled) {
+            self.redraw = true;
             return;
         }
         if let Some(pane) = self.pane_mut(&window) {

@@ -291,6 +291,19 @@ struct Brush {
     glow: Option<Glow>,
 }
 
+impl Brush {
+    fn moved(&self, by: Point<i32, Logical>) -> Self {
+        Self {
+            view: View {
+                loc: self.view.loc - by,
+                scale: self.view.scale,
+            },
+            effects: self.effects.clone(),
+            glow: self.glow,
+        }
+    }
+}
+
 struct Frame<'a> {
     place: Spot,
     thickness: f64,
@@ -794,22 +807,28 @@ impl State {
         let mut layers = Layers::default();
         self.draw_ghosts(brush, monitor, stances, &mut layers);
         let is_floating = |pane: &&Pane| pane.mode == Mode::Floating && !pane.is_fullscreen;
+        let is_above = |pane: &&Pane| self.is_above_tiles(pane);
+        let lifted = self
+            .panes
+            .iter()
+            .filter(|pane| is_above(pane) && !is_floating(pane));
         let floating = self.panes.iter().rev().filter(is_floating);
-        let others = self.panes.iter().filter(|pane| !is_floating(pane));
-        for pane in floating.chain(others) {
+        let others = self.panes.iter().filter(|pane| !is_above(pane));
+        for pane in lifted.chain(floating).chain(others) {
             let known = stances.iter().find(|stance| stance.space == pane.space);
             let is_visitor = known.is_none()
                 && !is_covered
-                && is_floating(&pane)
+                && is_above(&pane)
                 && self.is_visible(pane)
-                && pane.area.overlaps(monitor.area);
+                && self.drawn_area(pane).overlaps(monitor.area);
             let stance = match known {
                 Some(stance) if !is_covered || self.is_visible(pane) => *stance,
                 None if is_visitor => Stance::still(pane.space),
                 _ => continue,
             };
+            let brush = brush.moved(self.carried(pane).unwrap_or_default());
             let popups = draw_popups_of(renderer, pane, brush.view, stance);
-            let (elements, shadow) = self.draw_window(renderer, brush, pane, stance);
+            let (elements, shadow) = self.draw_window(renderer, &brush, pane, stance);
             let is_over = is_floating(&pane)
                 && self.fullscreen_in(pane.space).is_some()
                 && self.is_visible(pane);
@@ -818,7 +837,7 @@ impl State {
                 &mut layers.above
             } else if is_raised {
                 &mut layers.raised
-            } else if is_floating(&pane) {
+            } else if is_above(&pane) {
                 &mut layers.floating
             } else {
                 layers.popups.extend(popups);

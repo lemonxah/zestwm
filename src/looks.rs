@@ -3,6 +3,7 @@ use crate::monitors::{Monitor, Name};
 use crate::motion::{Curve, Mix, Moving};
 use crate::render::paint_picture;
 use crate::state::State;
+use crate::tree::Area;
 use crate::windows::{Pane, surface_of};
 use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::gles::GlesTexture;
@@ -38,6 +39,7 @@ pub(crate) struct Look {
     pub border: Id,
     pub shadow: Id,
     is_new: bool,
+    is_landing: bool,
     picture: Option<GlesTexture>,
 }
 
@@ -133,8 +135,16 @@ impl Look {
             border: Id::new(),
             shadow: Id::new(),
             is_new: true,
+            is_landing: false,
             picture: None,
         }
+    }
+
+    pub fn land(&mut self, by: Point<i32, Logical>, now: Duration) {
+        let mut place = self.place.at(now);
+        place.loc += by.to_f64();
+        self.place = Moving::still(place);
+        self.is_landing = true;
     }
 
     pub fn changes_shape(&self, now: Duration) -> bool {
@@ -312,6 +322,21 @@ impl State {
         });
     }
 
+    pub(crate) fn is_above_tiles(&self, pane: &Pane) -> bool {
+        let is_landing = pane.look.is_landing && pane.look.place.is_moving(self.moment);
+        !pane.is_fullscreen && (!pane.is_tiled() || is_landing || self.carried(pane).is_some())
+    }
+
+    pub fn drawn_area(&self, pane: &Pane) -> Area {
+        let mut area = pane.area;
+        if let Some(by) = self.carried(pane) {
+            area.loc += by;
+        } else if pane.is_tiled() && self.is_above_tiles(pane) {
+            area = pane.look.place.at(self.moment).to_i32_round();
+        }
+        area
+    }
+
     pub(crate) fn is_moving_on(&self, monitor: &Monitor) -> bool {
         let now = self.moment;
         let mut switches = monitor.switch.iter();
@@ -319,7 +344,7 @@ impl State {
             || self.panes.iter().any(|pane| {
                 pane.look.is_moving(now)
                     && (self.monitor_of(pane.space).name == monitor.name
-                        || pane.area.overlaps(monitor.area))
+                        || self.drawn_area(pane).overlaps(monitor.area))
             })
             || self.ghosts.iter().any(|ghost| ghost.on == monitor.name)
             || self.panel_looks.iter().any(|look| {
@@ -333,6 +358,9 @@ impl State {
     pub(crate) fn finish_movements(&mut self) {
         let now = self.moment;
         self.ghosts.retain(|ghost| ghost.fading.is_moving(now));
+        for pane in &mut self.panes {
+            pane.look.is_landing &= pane.look.place.is_moving(now);
+        }
         for monitor in &mut self.monitors {
             monitor.switch.take_if(|switch| !switch.part.is_moving(now));
         }
@@ -370,6 +398,7 @@ impl State {
         let animations = &self.config.animations;
         let fading = Pace::of(animations).start(1.0, 0.0, now, CLOSING);
         let grows = animations.windows == Opening::Grow;
+        let carried = self.pane(window).and_then(|pane| self.carried(pane));
         let Some(pane) = self.pane_mut(window) else {
             return;
         };
@@ -380,13 +409,14 @@ impl State {
         let frame = look.frame.at(now);
         let origin = Origin::Window {
             space: pane.space,
-            is_floating: !pane.is_tiled(),
+            is_floating: !pane.is_tiled() || carried.is_some(),
             thickness: pane.thickness.into(),
             colour: look.colour.at(now),
             grows,
             frame,
         };
-        let (place, opacity) = (look.place.at(now), look.opacity.at(now));
+        let (mut place, opacity) = (look.place.at(now), look.opacity.at(now));
+        place.loc += carried.unwrap_or_default().to_f64();
         let (space, is_fullscreen) = (pane.space, pane.is_fullscreen);
         self.ghosts.push(Ghost {
             id: Id::new(),

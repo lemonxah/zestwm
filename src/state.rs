@@ -601,7 +601,7 @@ impl State {
             return;
         }
         let own = self.monitor_of(pane.space).name.clone();
-        let area = pane.area;
+        let area = self.drawn_area(pane);
         for monitor in &mut self.monitors {
             monitor.redraw |= monitor.name == own || monitor.area.overlaps(area);
         }

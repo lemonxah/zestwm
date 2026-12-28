@@ -571,6 +571,38 @@ fn a_tiled_window_is_resized_and_moved_with_the_mouse() {
 }
 
 #[test]
+fn a_tiled_window_follows_the_pointer_until_it_is_dropped() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (one, first) = app.open(&mut desk);
+    let (_, second) = app.open(&mut desk);
+    let (left, right) = (desk.area(&first), desk.area(&second));
+    let told = app.seen.sizes[one.id];
+    let moved = |area: Area, x: i32, y: i32| Area::new(area.loc + Point::from((x, y)), area.size);
+    desk.point(200.0, 400.0);
+    assert!(desk.state.start_drag(&first, LEFT_BUTTON, None));
+    assert_eq!(desk.drawn_area(&first), left);
+    for (x, y) in [(5, 0), (40, -30), (-90, 200)] {
+        desk.point(f64::from(200 + x), f64::from(400 + y));
+        app.settle(&mut desk);
+        assert_eq!(desk.drawn_area(&first), moved(left, x, y));
+        assert_eq!(desk.area(&first), left);
+        assert_eq!(desk.drawn_area(&second), right);
+    }
+    desk.state
+        .press(LEFT_BUTTON, ButtonState::Released, InputTime::now());
+    let start = Instant::now();
+    while desk.drawn_area(&first) != left && start.elapsed() < Duration::from_secs(5) {
+        desk.turn();
+    }
+    assert_eq!(desk.drawn_area(&first), left);
+    assert_eq!(desk.area(&second), right);
+    assert_eq!(app.seen.sizes[one.id], told);
+    desk.point(260.0, 400.0);
+    assert_eq!(desk.drawn_area(&first), left);
+}
+
+#[test]
 fn shortcuts_go_through_windows_and_turn_a_split() {
     let mut desk = Desk::new();
     let mut app = App::new(&mut desk);

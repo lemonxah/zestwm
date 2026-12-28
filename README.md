@@ -79,7 +79,7 @@ While `zestwm` runs in a window, Alt takes the place of Super.
 | Alt+Tab | Go to the next window |
 | Super+Tab | Go to the window before |
 | Super+J | Put two windows beside or below each other |
-| Super+left button | Move a window. A tiled window changes places with the one it is dropped on |
+| Super+left button | Move a window. A tiled window follows the pointer and changes places with the one it is dropped on. Dropped elsewhere on the same screen, it goes back to its tile |
 | Super+right button | Resize a window |
 
 ## Colour picker
