@@ -4,7 +4,6 @@ use crate::render::Viewer;
 use crate::state::State;
 use smithay::backend::allocator::{Buffer as _, Fourcc};
 use smithay::output::{Output, WeakOutput};
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_frame_v1::{
     self, Flags, ZwlrScreencopyFrameV1,
 };
@@ -19,15 +18,27 @@ use smithay::utils::{Buffer, Logical, Physical, Rectangle, Size};
 use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::shm::with_buffer_contents;
 use smithay::wayland::{Dispatch2, GlobalDispatch2};
+use std::fs::File;
+use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const VERSION: u32 = 3;
 const STILL: Duration = Duration::from_millis(100);
+const MOST: usize = 32;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Memory {
+    device: u64,
+    number: u64,
+    offset: u32,
+}
 
 struct Taken {
     monitor: Name,
+    memory: Option<Memory>,
+    has_pointer: bool,
     drawn: u64,
     at: Instant,
 }
@@ -53,33 +64,45 @@ pub(crate) struct Copy {
 }
 
 impl Past {
-    fn left(&self, monitor: &Monitor) -> Option<Duration> {
+    fn any(&self, is_wanted: impl Fn(&Taken) -> bool) -> bool {
         let past = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let last = past.iter().find(|last| last.monitor == monitor.name)?;
-        if last.drawn != monitor.drawn {
-            return None;
-        }
-        STILL
-            .checked_sub(last.at.elapsed())
-            .filter(|left| !left.is_zero())
+        past.iter().any(is_wanted)
     }
 
     fn is_changed(&self, monitor: &Monitor) -> bool {
-        let past = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut past = past.iter();
-        let last = past.find(|last| last.monitor == monitor.name);
-        last.is_none_or(|last| last.drawn != monitor.drawn)
+        !self.any(|last| last.monitor == monitor.name && last.drawn == monitor.drawn)
     }
 
-    fn keep(&self, monitor: &Monitor) {
+    fn keep(&self, new: Taken) {
         let mut past = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        past.retain(|last| last.monitor != monitor.name);
-        past.push(Taken {
-            monitor: monitor.name.clone(),
-            drawn: monitor.drawn,
-            at: Instant::now(),
-        });
+        past.retain(|last| last.monitor != new.monitor || last.memory != new.memory);
+        if past.len() >= MOST {
+            past.remove(0);
+        }
+        past.push(new);
     }
+}
+
+impl Taken {
+    fn is_still_good(&self, new: &Self) -> bool {
+        self.memory.is_some()
+            && self.monitor == new.monitor
+            && self.memory == new.memory
+            && self.has_pointer == new.has_pointer
+            && self.drawn == new.drawn
+            && self.at.elapsed() < STILL
+    }
+}
+
+fn memory_of(buffer: &WlBuffer) -> Option<Memory> {
+    let dmabuf = get_dmabuf(buffer).ok()?;
+    let handle = dmabuf.handles().next()?.try_clone_to_owned().ok()?;
+    let about = File::from(handle).metadata().ok()?;
+    Some(Memory {
+        device: about.dev(),
+        number: about.ino(),
+        offset: dmabuf.offsets().next()?,
+    })
 }
 
 fn whole(monitor: &Monitor) -> Shot {
@@ -172,20 +195,24 @@ impl State {
                 copy.frame.failed();
                 continue;
             };
-            let is_due = if copy.needs_change {
-                picture.past.is_changed(monitor)
-            } else {
-                picture.past.left(monitor).is_none()
-            };
-            if !is_due {
+            if copy.needs_change && !picture.past.is_changed(monitor) {
                 self.captures.copies.push(copy);
                 continue;
             }
-            picture.past.keep(monitor);
             let name = monitor.name.clone();
-            if !self.fill_copy(&copy, picture, &name, &shot) {
-                copy.frame.failed();
-                continue;
+            let new = Taken {
+                monitor: name.clone(),
+                memory: memory_of(&copy.buffer),
+                has_pointer: picture.has_pointer,
+                drawn: monitor.drawn,
+                at: Instant::now(),
+            };
+            if !picture.past.any(|last| last.is_still_good(&new)) {
+                if !self.fill_copy(&copy, picture, &name, &shot) {
+                    copy.frame.failed();
+                    continue;
+                }
+                picture.past.keep(new);
             }
             let number = |value: i32| u32::try_from(value).unwrap_or_default();
             copy.frame.flags(Flags::empty());
@@ -198,16 +225,6 @@ impl State {
             let half = |value: u64| u32::try_from(value & 0xffff_ffff).unwrap_or_default();
             copy.frame
                 .ready(half(seconds >> 32), half(seconds), now.subsec_nanos());
-        }
-    }
-
-    fn wake_in(&mut self, left: Duration) {
-        let timer = Timer::from_duration(left);
-        let waiting = self
-            .handle
-            .insert_source(timer, |_, (), _| TimeoutAction::Drop);
-        if let Err(error) = waiting {
-            eprintln!("zestwm: {error}");
         }
     }
 }
@@ -321,13 +338,6 @@ impl Dispatch2<ZwlrScreencopyFrameV1, State> for Picture {
         if !self.fits(&buffer) {
             frame.post_error(Error::InvalidBuffer, "the buffer does not fit the frame");
             return;
-        }
-        let left = self
-            .monitor(state)
-            .filter(|_| !needs_change)
-            .and_then(|monitor| self.past.left(monitor));
-        if let Some(left) = left {
-            state.wake_in(left);
         }
         state.captures.copies.push(Copy {
             frame: frame.clone(),
