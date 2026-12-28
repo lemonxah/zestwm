@@ -8,6 +8,7 @@ use crate::monitors::{Name, Shown};
 use crate::render::{BACKGROUND, Viewer, photograph};
 use crate::state::State;
 use crate::text;
+use libloading::Library;
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
@@ -24,6 +25,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+const EGL: &str = "libEGL.so.1";
 const RATE: f64 = 60.0;
 const USUAL: Wanted = Wanted {
     width: 1920,
@@ -46,6 +48,8 @@ pub struct Headless {
 }
 
 pub(crate) fn renderer() -> Result<GlesRenderer, String> {
+    #[allow(unsafe_code)]
+    unsafe { Library::new(EGL) }.map_err(text)?;
     let mut devices: Vec<EGLDevice> = EGLDevice::enumerate().map_err(text)?.collect();
     devices.sort_by_key(EGLDevice::is_software);
     let mut problem = "there is no graphics driver".to_owned();

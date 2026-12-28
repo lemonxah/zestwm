@@ -2598,6 +2598,7 @@ name = "zestwm"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "libloading 0.8.9",
  "png",
  "rustix 1.1.7",
  "serde",

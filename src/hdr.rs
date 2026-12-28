@@ -680,12 +680,13 @@ mod tests {
 
     #[test]
     fn usual_white_has_the_wanted_brightness() {
-        let Ok(mut renderer) = crate::headless::renderer() else {
-            return;
+        let mut renderer = match crate::headless::renderer() {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                eprintln!("not tested: {error}");
+                return;
+            }
         };
-        if Effects::of(&mut renderer).is_none() {
-            return;
-        }
         let glow = |white: f64, saturation: f64| Glow {
             white,
             saturation,
