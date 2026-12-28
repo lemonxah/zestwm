@@ -1,0 +1,2 @@
+name = "Window manager"
+bus = "org.zest.Wm"

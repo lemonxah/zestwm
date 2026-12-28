@@ -1,0 +1,50 @@
+[package]
+name = "zestwm"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+description = "Tiling Wayland compositor"
+default-run = "zestwm"
+repository = "https://github.com/lemonxah/zestwm"
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[dependencies]
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["net", "rt", "time"] }
+toml_edit = { version = "0.25.22", features = ["serde"] }
+tracing-subscriber = { version = "0.3.20", default-features = false, features = ["env-filter", "fmt", "std"] }
+xcursor = "0.3.10"
+zbus = { version = "6.9.0", default-features = false, features = ["tokio"] }
+zestshell-settings-protocol = { path = "../zestshell/crates/settings-protocol", features = ["service"] }
+
+[dependencies.smithay]
+git = "https://github.com/Smithay/smithay.git"
+rev = "907cdaa774f9d7d62a2767a4de98bd4c6780df12"
+default-features = false
+features = ["backend_drm", "backend_egl", "backend_winit", "desktop", "renderer_gl", "wayland_frontend", "xwayland"]
+
+[dev-dependencies]
+rustix = { version = "1.1.7", features = ["event", "fs"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
