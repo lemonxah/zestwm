@@ -258,8 +258,10 @@ fn new_settings_are_used_at_once() {
     let mut desk = Desk::new();
     let mut app = App::new(&mut desk);
     let (one, window) = app.open(&mut desk);
-    let config =
-        Config::read("[windows]\ngap = 30\nborder = 5\nfocus-follows-mouse = false").unwrap();
+    let config = Config::read(
+        "[windows]\ngap = 30\nouter-gap = 30\nborder = 5\nfocus-follows-mouse = false",
+    )
+    .unwrap();
     desk.state.configure(config).unwrap();
     app.settle(&mut desk);
     assert_eq!(desk.area(&window).loc, (30, 30).into());

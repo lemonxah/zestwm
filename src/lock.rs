@@ -49,8 +49,12 @@ impl State {
     }
 
     pub(crate) fn is_drawn(&mut self, monitor: &Name) {
+        let is_moving = self
+            .monitor_named(monitor)
+            .is_some_and(|monitor| self.is_moving_on(monitor));
         if let Some(monitor) = self.monitor_mut(monitor) {
             monitor.drawn += 1;
+            monitor.redraw |= is_moving;
         }
         let count = self.monitors.len();
         if let Some(lock) = &mut self.lock {

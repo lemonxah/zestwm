@@ -1,6 +1,10 @@
 use crate::binds::Action;
-use crate::config::{self, BORDERS, Change, Config, DELAYS, GAPS, RATES, SPEEDS};
+use crate::config::{
+    self, BLUR_PASSES, BLUR_SIZES, BORDERS, Change, Config, DELAYS, FALLOFFS, GAPS, NOISES,
+    OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS, SHADOW_RANGES, SPEEDS, Switching,
+};
 use crate::displays::{self, Screen, Shared};
+use crate::motion::Curve;
 use crate::picker::{Format, SIZES, ZOOMS};
 use crate::state::State;
 use crate::text;
@@ -113,22 +117,41 @@ fn shortcuts(config: &Config) -> Page {
     listed("Shortcuts", groups)
 }
 
+fn number(id: &str, label: &str, (own, usual): (i32, i32), range: (f64, f64, f64)) -> Field {
+    Field::number(id, label, own.into(), usual.into(), range)
+}
+
 fn windows(config: &Config) -> Page {
     let (own, usual) = (&config.windows, config::Windows::default());
-    let fields = vec![
-        Field::number(
+    let layout = vec![
+        number(
             "windows.gap",
             "Space between windows",
-            own.gap.into(),
-            usual.gap.into(),
+            (own.gap, usual.gap),
             range(GAPS, 1),
         )
         .unit("px"),
-        Field::number(
+        number(
+            "windows.outer-gap",
+            "Space to the edges of the screen",
+            (own.outer_gap, usual.outer_gap),
+            range(GAPS, 1),
+        )
+        .unit("px"),
+    ];
+    let look = vec![
+        number(
+            "windows.rounding",
+            "Rounded corners",
+            (own.rounding, usual.rounding),
+            range(ROUNDINGS, 1),
+        )
+        .unit("px")
+        .help("The radius of the corners. 0 makes them square."),
+        number(
             "windows.border",
             "Border",
-            own.border.into(),
-            usual.border.into(),
+            (own.border, usual.border),
             range(BORDERS, 1),
         )
         .unit("px"),
@@ -144,6 +167,22 @@ fn windows(config: &Config) -> Page {
             &own.inactive,
             &usual.inactive,
         ),
+        number(
+            "windows.opacity",
+            "Opacity with focus",
+            (own.opacity, usual.opacity),
+            range(OPACITIES, 1),
+        )
+        .unit("%"),
+        number(
+            "windows.inactive-opacity",
+            "Opacity without focus",
+            (own.inactive_opacity, usual.inactive_opacity),
+            range(OPACITIES, 1),
+        )
+        .unit("%"),
+    ];
+    let use_of = vec![
         Field::toggle(
             "windows.focus-follows-mouse",
             "Focus the window below the pointer",
@@ -159,7 +198,164 @@ fn windows(config: &Config) -> Page {
         Field::text("terminal", "Terminal", &config.terminal, "")
             .help("Empty uses $TERMINAL, or zestterm."),
     ];
-    Page::new("Windows", vec![Group::new("", fields)])
+    let groups = vec![
+        Group::new("Gaps", layout),
+        Group::new("Look", look).note("Windows in fullscreen have no border, corners or opacity."),
+        Group::new("Use", use_of),
+    ];
+    Page::new("Windows", groups)
+}
+
+fn effects(config: &Config) -> Page {
+    let (shadow, plain) = (&config.shadow, config::Shadow::default());
+    let shadows = vec![
+        Field::toggle("shadow.enabled", "Shadows", shadow.enabled, plain.enabled),
+        number(
+            "shadow.range",
+            "Size",
+            (shadow.range, plain.range),
+            range(SHADOW_RANGES, 1),
+        )
+        .unit("px"),
+        number(
+            "shadow.falloff",
+            "Falloff",
+            (shadow.falloff, plain.falloff),
+            range(FALLOFFS, 1),
+        )
+        .help("Higher values keep the shadow closer to the window."),
+        number(
+            "shadow.opacity",
+            "Strength",
+            (shadow.opacity, plain.opacity),
+            range(PERCENTS, 1),
+        )
+        .unit("%"),
+        colour("shadow.colour", "Colour", &shadow.colour, &plain.colour),
+    ];
+    let (own, usual) = (&config.blur, config::Blur::default());
+    let blur = vec![
+        Field::toggle(
+            "blur.windows",
+            "Blur behind windows",
+            own.windows,
+            usual.windows,
+        )
+        .help("Seen through windows that are not opaque."),
+        Field::toggle(
+            "blur.panels",
+            "Blur behind panels",
+            own.panels,
+            usual.panels,
+        )
+        .help("Such as the bar, the launcher and notifications."),
+        number(
+            "blur.size",
+            "Size",
+            (own.size, usual.size),
+            range(BLUR_SIZES, 1),
+        ),
+        number(
+            "blur.passes",
+            "Passes",
+            (own.passes, usual.passes),
+            range(BLUR_PASSES, 1),
+        )
+        .help("Each pass doubles the reach of the blur."),
+        number(
+            "blur.vibrancy",
+            "Stronger colours",
+            (own.vibrancy, usual.vibrancy),
+            range(PERCENTS, 1),
+        )
+        .unit("%"),
+        number(
+            "blur.noise",
+            "Noise",
+            (own.noise, usual.noise),
+            range(NOISES, 1),
+        )
+        .unit("%"),
+    ];
+    let panels = vec![
+        Field::text(
+            "panels.plain",
+            "Panels without effects",
+            &config.panels.plain,
+            &config::Panels::default().plain,
+        )
+        .help("Names of panels that get no blur and no animation, separated by commas."),
+    ];
+    let groups = vec![
+        Group::new("Shadows", shadows),
+        Group::new("Blur", blur),
+        Group::new("Panels", panels),
+    ];
+    Page::new("Effects", groups)
+}
+
+fn animations(config: &Config) -> Page {
+    let (own, usual) = (&config.animations, config::Animations::default());
+    let all = vec![
+        Field::toggle(
+            "animations.enabled",
+            "Animations",
+            own.enabled,
+            usual.enabled,
+        ),
+        number(
+            "animations.speed",
+            "Speed",
+            (own.speed, usual.speed),
+            range(PACES, 10),
+        )
+        .unit("%"),
+        Field::choice(
+            "animations.curve",
+            "Movement",
+            own.curve.name(),
+            usual.curve.name(),
+            Curve::ALL
+                .map(|curve| Choice::new(curve.name(), curve.label()))
+                .into(),
+        ),
+    ];
+    let kinds = vec![
+        Field::choice(
+            "animations.windows",
+            "Windows that open and close",
+            own.windows.name(),
+            usual.windows.name(),
+            Opening::ALL
+                .map(|(_, name, label)| Choice::new(name, label))
+                .into(),
+        ),
+        Field::toggle(
+            "animations.movement",
+            "Windows that move or change size",
+            own.movement,
+            usual.movement,
+        ),
+        Field::choice(
+            "animations.workspaces",
+            "Change of workspace",
+            own.workspaces.name(),
+            usual.workspaces.name(),
+            Switching::ALL
+                .map(|(_, name, label)| Choice::new(name, label))
+                .into(),
+        ),
+        Field::toggle(
+            "animations.panels",
+            "Panels that open and close",
+            own.panels,
+            usual.panels,
+        ),
+    ];
+    Page::new(
+        "Animations",
+        vec![Group::new("", all), Group::new("Kinds", kinds)],
+    )
 }
 
 fn colour(id: &str, label: &str, value: &str, usual: &str) -> Field {
@@ -313,6 +509,8 @@ fn pages(config: &Config, screens: &[Screen], is_tried: bool) -> Vec<Page> {
     let others = [
         shortcuts(config),
         windows(config),
+        effects(config),
+        animations(config),
         keyboard(config),
         pointer(config),
         startup(config),
@@ -693,6 +891,8 @@ mod tests {
         let usual = [
             "Shortcuts",
             "Windows",
+            "Effects",
+            "Animations",
             "Keyboard",
             "Mouse",
             "Startup",
@@ -730,14 +930,14 @@ mod tests {
         let mut settings = with_screens(&folder);
         let changes = json!({
             "displays.DP-3.mode": "2560x1440@59.95", "displays.DP-3.scale": "1.25",
-            "displays.DP-3.rotation": "90", "displays.DP-3.vrr": true, "windows.gap": 20,
+            "displays.DP-3.rotation": "90", "displays.DP-3.vrr": "always", "windows.gap": 20,
         });
         apply(&mut settings, changes).unwrap();
         assert!(can_keep(&mut settings));
         assert_eq!(value(&mut settings, "displays.DP-3.scale"), json!("1.25"));
         assert_eq!(file(&settings), "[windows]\ngap = 20\n");
         apply(&mut settings, json!({"windows.gap": null})).unwrap();
-        apply(&mut settings, json!({"displays.DP-3.vrr": false})).unwrap();
+        apply(&mut settings, json!({"displays.DP-3.vrr": "off"})).unwrap();
         assert_eq!(value(&mut settings, "displays.DP-3.rotation"), json!("90"));
         settings.run(displays::KEEP).unwrap();
         assert!(!can_keep(&mut settings));

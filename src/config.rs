@@ -1,5 +1,6 @@
 use crate::binds::{Action, Keys, Shortcut};
 use crate::displays::Displays;
+use crate::motion::Curve;
 use crate::picker::{Format, SIZES, ZOOMS};
 use serde::Deserialize;
 use smithay::input::keyboard::{XkbConfig, xkb};
@@ -11,6 +12,15 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 pub const GAPS: (i32, i32) = (0, 200);
 pub const BORDERS: (i32, i32) = (0, 50);
+pub const ROUNDINGS: (i32, i32) = (0, 60);
+pub const OPACITIES: (i32, i32) = (10, 100);
+pub const PERCENTS: (i32, i32) = (0, 100);
+pub const SHADOW_RANGES: (i32, i32) = (1, 100);
+pub const FALLOFFS: (i32, i32) = (1, 8);
+pub const BLUR_SIZES: (i32, i32) = (1, 20);
+pub const BLUR_PASSES: (i32, i32) = (1, 6);
+pub const NOISES: (i32, i32) = (0, 20);
+pub const PACES: (i32, i32) = (20, 400);
 pub const DELAYS: (i32, i32) = (100, 2000);
 pub const RATES: (i32, i32) = (1, 100);
 pub const SPEEDS: (i32, i32) = (-100, 100);
@@ -23,6 +33,10 @@ pub type Change = (String, Option<toml_edit::Value>);
 pub struct Config {
     pub terminal: String,
     pub windows: Windows,
+    pub shadow: Shadow,
+    pub blur: Blur,
+    pub animations: Animations,
+    pub panels: Panels,
     pub keyboard: Keyboard,
     pub picker: Picker,
     pub pointer: Pointer,
@@ -38,11 +52,73 @@ pub struct Config {
 #[serde(default, rename_all = "kebab-case")]
 pub struct Windows {
     pub gap: i32,
+    pub outer_gap: i32,
     pub border: i32,
+    pub rounding: i32,
+    pub opacity: i32,
+    pub inactive_opacity: i32,
     pub active: String,
     pub inactive: String,
     pub focus_follows_mouse: bool,
     pub resize_on_border: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Shadow {
+    pub enabled: bool,
+    pub range: i32,
+    pub falloff: i32,
+    pub opacity: i32,
+    pub colour: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Blur {
+    pub windows: bool,
+    pub panels: bool,
+    pub size: i32,
+    pub passes: i32,
+    pub vibrancy: i32,
+    pub noise: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Opening {
+    #[default]
+    Grow,
+    Fade,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Switching {
+    #[default]
+    Slide,
+    SlideVertical,
+    Fade,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Animations {
+    pub enabled: bool,
+    pub speed: i32,
+    pub curve: Curve,
+    pub windows: Opening,
+    pub movement: bool,
+    pub workspaces: Switching,
+    pub panels: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Panels {
+    pub plain: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -101,12 +177,97 @@ impl Default for Windows {
     fn default() -> Self {
         Self {
             gap: 12,
+            outer_gap: 12,
             border: 2,
+            rounding: 10,
+            opacity: 100,
+            inactive_opacity: 100,
             active: "#00d9fb".into(),
             inactive: "#3d494c".into(),
             focus_follows_mouse: true,
             resize_on_border: true,
         }
+    }
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            range: 18,
+            falloff: 3,
+            opacity: 73,
+            colour: "#000000".into(),
+        }
+    }
+}
+
+impl Default for Blur {
+    fn default() -> Self {
+        Self {
+            windows: true,
+            panels: true,
+            size: 5,
+            passes: 2,
+            vibrancy: 12,
+            noise: 1,
+        }
+    }
+}
+
+impl Default for Animations {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            speed: 100,
+            curve: Curve::default(),
+            windows: Opening::default(),
+            movement: true,
+            workspaces: Switching::default(),
+            panels: true,
+        }
+    }
+}
+
+impl Default for Panels {
+    fn default() -> Self {
+        Self {
+            plain: "selection, hyprpicker".into(),
+        }
+    }
+}
+
+impl Opening {
+    pub const ALL: [(Self, &'static str, &'static str); 3] = [
+        (Self::Grow, "grow", "Grow and fade"),
+        (Self::Fade, "fade", "Fade"),
+        (Self::None, "none", "None"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        let own = Self::ALL.iter().find(|(known, ..)| *known == self);
+        own.map_or("none", |(_, name, _)| name)
+    }
+}
+
+impl Switching {
+    pub const ALL: [(Self, &'static str, &'static str); 4] = [
+        (Self::Slide, "slide", "Slide to the side"),
+        (Self::SlideVertical, "slide-vertical", "Slide up and down"),
+        (Self::Fade, "fade", "Fade"),
+        (Self::None, "none", "None"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        let own = Self::ALL.iter().find(|(known, ..)| *known == self);
+        own.map_or("none", |(_, name, _)| name)
+    }
+}
+
+impl Panels {
+    pub fn is_plain(&self, name: &str) -> bool {
+        let mut known = self.plain.split(',').map(str::trim);
+        known.any(|known| known == name)
     }
 }
 
@@ -162,7 +323,7 @@ pub fn colour(text: &str) -> Option<[f32; 4]> {
     Some([part(red), part(green), part(blue), 1.0])
 }
 
-fn within(name: &str, number: i32, (min, max): (i32, i32)) -> Result<(), String> {
+pub(crate) fn within(name: &str, number: i32, (min, max): (i32, i32)) -> Result<(), String> {
     if (min..=max).contains(&number) {
         Ok(())
     } else {
@@ -175,7 +336,23 @@ impl Config {
         let config: Self =
             toml_edit::de::from_str(text).map_err(|error| error.message().to_owned())?;
         within("windows.gap", config.windows.gap, GAPS)?;
+        within("windows.outer-gap", config.windows.outer_gap, GAPS)?;
         within("windows.border", config.windows.border, BORDERS)?;
+        within("windows.rounding", config.windows.rounding, ROUNDINGS)?;
+        within("windows.opacity", config.windows.opacity, OPACITIES)?;
+        within(
+            "windows.inactive-opacity",
+            config.windows.inactive_opacity,
+            OPACITIES,
+        )?;
+        within("shadow.range", config.shadow.range, SHADOW_RANGES)?;
+        within("shadow.falloff", config.shadow.falloff, FALLOFFS)?;
+        within("shadow.opacity", config.shadow.opacity, PERCENTS)?;
+        within("blur.size", config.blur.size, BLUR_SIZES)?;
+        within("blur.passes", config.blur.passes, BLUR_PASSES)?;
+        within("blur.vibrancy", config.blur.vibrancy, PERCENTS)?;
+        within("blur.noise", config.blur.noise, NOISES)?;
+        within("animations.speed", config.animations.speed, PACES)?;
         within(
             "keyboard.repeat-delay",
             config.keyboard.repeat_delay,
@@ -192,7 +369,11 @@ impl Config {
         within("pointer.speed", config.pointer.speed, SPEEDS)?;
         within("picker.zoom", config.picker.zoom, ZOOMS)?;
         within("picker.size", config.picker.size, SIZES)?;
-        for text in [&config.windows.active, &config.windows.inactive] {
+        for text in [
+            &config.windows.active,
+            &config.windows.inactive,
+            &config.shadow.colour,
+        ] {
             colour(text).ok_or_else(|| format!("{text} is not a colour such as #00d9fb"))?;
         }
         if !config.keyboard.is_known() {
@@ -373,6 +554,17 @@ mod tests {
         for (text, word) in [
             ("[windows]\ngap = -1", "windows.gap"),
             ("[windows]\nborder = 90", "windows.border"),
+            ("[windows]\nouter-gap = 201", "windows.outer-gap"),
+            ("[windows]\nrounding = 61", "windows.rounding"),
+            ("[windows]\nopacity = 5", "windows.opacity"),
+            ("[windows]\ninactive-opacity = 101", "inactive-opacity"),
+            ("[shadow]\nrange = 0", "shadow.range"),
+            ("[shadow]\ncolour = \"black\"", "black"),
+            ("[blur]\npasses = 9", "blur.passes"),
+            ("[blur]\nsize = 0", "blur.size"),
+            ("[animations]\nspeed = 0", "animations.speed"),
+            ("[animations]\ncurve = \"round\"", "round"),
+            ("[animations]\nworkspaces = \"spin\"", "spin"),
             ("[windows]\nactive = \"red\"", "red"),
             ("[keyboard]\nlayout = \"nowhere\"", "layout"),
             ("[keyboard]\nrepeat-rate = 0", "repeat-rate"),

@@ -112,12 +112,14 @@ impl State {
         let was_shown = self.shown_panels.contains(&panel);
         if shown && !was_shown {
             self.shown_panels.push(panel.clone());
+            self.show_panel(&panel);
             let is_above = matches!(panel.layer(), Layer::Top | Layer::Overlay);
             if is_above && panel.can_receive_keyboard_focus() {
                 self.panel = Some(panel);
             }
         } else if !shown && was_shown {
             self.shown_panels.retain(|known| *known != panel);
+            self.hide_panel(&panel);
         }
         if shown != was_shown {
             self.is_pointer_stale = true;
@@ -166,17 +168,16 @@ impl WlrLayerShellHandler for State {
 
     fn layer_destroyed(&mut self, surface: Role) {
         let found = self.monitors.iter().find_map(|monitor| {
-            let mut map = layer_map_for_output(&monitor.output);
-            let panel = map
-                .layers()
-                .find(|panel| *panel.layer_surface() == surface)
-                .cloned()?;
-            map.unmap_layer(&panel);
-            Some(panel)
+            let map = layer_map_for_output(&monitor.output);
+            let mut panels = map.layers();
+            let panel = panels.find(|panel| *panel.layer_surface() == surface)?;
+            Some((panel.clone(), monitor.output.clone()))
         });
-        let Some(panel) = found else {
+        let Some((panel, output)) = found else {
             return;
         };
+        self.hide_panel(&panel);
+        layer_map_for_output(&output).unmap_layer(&panel);
         self.shown_panels.retain(|known| *known != panel);
         if self.panel.as_ref() == Some(&panel) {
             self.panel = None;

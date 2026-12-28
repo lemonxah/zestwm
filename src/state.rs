@@ -1,5 +1,6 @@
 use crate::binds::{Keys, Shortcut};
 use crate::capture::{self, Captures};
+use crate::colour::Colours;
 use crate::config::{self, Config};
 use crate::control::{Control, VARIABLE};
 use crate::cursor::Cursors;
@@ -7,6 +8,7 @@ use crate::displays::Shared;
 use crate::graphics::Graphics;
 use crate::headless::Headless;
 use crate::lock::Lock;
+use crate::looks::{Ghost, PanelLook};
 use crate::monitors::{Monitor, Name, Shown, Space};
 use crate::nested::Nested;
 use crate::picker::Picker;
@@ -176,6 +178,11 @@ pub struct State {
     pub(crate) recent: Vec<Window>,
     pub(crate) panel: Option<LayerSurface>,
     pub(crate) shown_panels: Vec<LayerSurface>,
+    pub(crate) moment: Duration,
+    pub(crate) jumps: bool,
+    pub(crate) ghosts: Vec<Ghost>,
+    pub(crate) panel_looks: Vec<PanelLook>,
+    pub(crate) colours: Colours,
     pub(crate) lock: Option<Lock>,
     pub(crate) awake: Vec<WlSurface>,
     pub(crate) socket: Option<OsString>,
@@ -302,6 +309,11 @@ impl State {
             recent: Vec::new(),
             panel: None,
             shown_panels: Vec::new(),
+            moment: Duration::ZERO,
+            jumps: false,
+            ghosts: Vec::new(),
+            panel_looks: Vec::new(),
+            colours: Colours::default(),
             lock: None,
             awake: Vec::new(),
             socket: None,
@@ -319,6 +331,7 @@ impl State {
                 TimeoutAction::ToDuration(HEARTBEAT)
             })
             .map_err(text)?;
+        state.offer_colours();
         state.resize(size, scale);
         Ok(state)
     }
@@ -603,11 +616,15 @@ impl State {
             self.refresh_pointer();
         }
         self.tell_listeners();
+        self.moment = self.now();
+        self.finish_movements();
         if std::mem::take(&mut self.redraw) {
             for monitor in &mut self.monitors {
                 monitor.redraw = true;
             }
         }
+        self.show_moved_pointer();
+        self.tell_colours();
         if let Some(nested) = &self.nested {
             if self.monitors.iter().any(|monitor| monitor.redraw) {
                 nested.ask_for_redraw();
@@ -631,9 +648,23 @@ impl State {
     }
 
     pub(crate) fn redraw_pointer(&mut self) {
+        if matches!(self.cursor, CursorImageStatus::Hidden) && self.picker.is_none() {
+            return;
+        }
         let at = self.pointer_at;
         for monitor in &mut self.monitors {
-            monitor.redraw |= monitor.is_near(at);
+            monitor.pointer_moved |= monitor.is_near(at);
+        }
+    }
+
+    fn show_moved_pointer(&mut self) {
+        for at in 0..self.monitors.len() {
+            let monitor = &self.monitors[at];
+            if !monitor.pointer_moved || self.pointer_can_wait(&monitor.name.clone()) {
+                continue;
+            }
+            self.monitors[at].pointer_moved = false;
+            self.monitors[at].redraw = true;
         }
     }
 
@@ -656,6 +687,7 @@ impl State {
     }
 
     pub fn set_cursor(&mut self, image: CursorImageStatus) {
+        self.redraw_pointer();
         self.cursor = image;
         self.show_cursor();
         self.redraw_pointer();

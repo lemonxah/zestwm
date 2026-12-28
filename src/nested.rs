@@ -1,7 +1,7 @@
 use crate::buffers::Buffers;
 use crate::lens::font;
 use crate::monitors::Name;
-use crate::render::BACKGROUND;
+use crate::render::{BACKGROUND, Viewer};
 use crate::state::State;
 use crate::text;
 use crate::{config, control};
@@ -64,7 +64,7 @@ impl Nested {
         let Some(monitor) = state.monitor_named(name) else {
             return Ok(());
         };
-        let elements = state.elements(self.window.renderer(), monitor);
+        let elements = state.elements(self.window.renderer(), monitor, Viewer::Screen);
         let states = {
             let (renderer, mut target) = self.window.bind().map_err(text)?;
             self.tracker
@@ -100,6 +100,7 @@ impl State {
         };
         let name = self.monitors[0].name.clone();
         self.monitors[0].redraw = false;
+        self.moment = self.now();
         if let Err(error) = nested.draw(self, &name) {
             eprintln!("zestwm: {error}");
         }

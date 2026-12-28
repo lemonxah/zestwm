@@ -28,7 +28,7 @@ use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
-    add_blocker, add_pre_commit_hook, with_states,
+    add_blocker, add_destruction_hook, add_pre_commit_hook, with_states,
 };
 use smithay::wayland::dmabuf::{
     DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf,
@@ -65,6 +65,13 @@ const STILL_WANTED: Duration = Duration::from_secs(10);
 
 fn has_picture(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
+}
+
+fn is_leaving(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+        matches!(attributes.pending().buffer, Some(BufferAssignment::Removed))
+    })
 }
 
 fn wait_for_the_drawing(state: &mut State, surface: &WlSurface) {
@@ -131,8 +138,12 @@ impl CompositorHandler for State {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
+            if is_leaving(surface) {
+                state.remember(surface);
+            }
             wait_for_the_drawing(state, surface);
         });
+        add_destruction_hook::<Self, _>(surface, |state, surface| state.remember(surface));
     }
 
     fn commit(&mut self, surface: &WlSurface) {

@@ -1,3 +1,5 @@
+use crate::hdr::Glow;
+use crate::looks::Switch;
 use crate::state::State;
 use crate::tree::{Area, Direction, Tree, neighbour};
 use crate::windows::Pane;
@@ -41,8 +43,11 @@ pub struct Monitor {
     pub backdrop: SolidColorBuffer,
     pub(crate) cover: Id,
     pub redraw: bool,
+    pub(crate) pointer_moved: bool,
     pub(crate) drawn: u64,
     pub(crate) spaces: Vec<u32>,
+    pub(crate) switch: Option<Switch>,
+    pub(crate) glow: Option<Glow>,
     global: GlobalId,
 }
 
@@ -249,8 +254,11 @@ impl State {
                 backdrop: SolidColorBuffer::default(),
                 cover: Id::new(),
                 redraw: true,
+                pointer_moved: false,
                 drawn: 0,
                 spaces: Vec::new(),
+                switch: None,
+                glow: None,
             };
             monitor.show(shown);
             self.monitors.push(monitor);
@@ -264,7 +272,9 @@ impl State {
             let window = self.panes[at].window.clone();
             self.show_on_output(&window);
         }
+        self.jumps = true;
         self.arrange();
+        self.jumps = false;
         self.size_lock_screens();
         self.drop_captures();
         self.tell_x11_main();
@@ -416,9 +426,7 @@ impl State {
     pub fn go_to_space(&mut self, number: u32) {
         let name = self.open_space(number);
         self.make_space(number, &name);
-        if let Some(monitor) = self.monitor_mut(&name) {
-            monitor.space = number;
-        }
+        self.switch_space(&name, number);
         self.arrange();
         let next = self.last_used_in(number);
         self.focus(next);

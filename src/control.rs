@@ -453,6 +453,7 @@ impl State {
                     "workspaces": monitor.spaces,
                     "on": !self.is_dark,
                     "main": monitor.name == *main,
+                    "hdr": monitor.glow.is_some(),
                     "focused": monitor.name == *active,
                 })
             })

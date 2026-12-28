@@ -1,10 +1,11 @@
 use crate::buffers::Buffers;
 use crate::control;
-use crate::displays::{Mode as Wanted, Placed, Screen, Shape};
+use crate::displays::{Hdr, Mode as Wanted, Placed, Screen, Shape};
 use crate::graphics::turned;
+use crate::hdr::{self, Canvas, Glow, Panel};
 use crate::lens::font;
 use crate::monitors::{Name, Shown};
-use crate::render::{BACKGROUND, photograph};
+use crate::render::{BACKGROUND, Viewer, photograph};
 use crate::state::State;
 use crate::text;
 use smithay::backend::allocator::Fourcc;
@@ -34,6 +35,8 @@ struct Head {
     name: Name,
     mode: Mode,
     target: Option<(GlesTexture, OutputDamageTracker)>,
+    hdr: Option<Hdr>,
+    canvas: Option<Canvas>,
     is_waiting: bool,
 }
 
@@ -42,7 +45,7 @@ pub struct Headless {
     heads: Vec<Head>,
 }
 
-fn renderer() -> Result<GlesRenderer, String> {
+pub(crate) fn renderer() -> Result<GlesRenderer, String> {
     let mut devices: Vec<EGLDevice> = EGLDevice::enumerate().map_err(text)?.collect();
     devices.sort_by_key(EGLDevice::is_software);
     let mut problem = "there is no graphics driver".to_owned();
@@ -70,6 +73,8 @@ impl Head {
                 refresh: (wanted.rate.unwrap_or(RATE) * 1000.0).round() as i32,
             },
             target: None,
+            hdr: None,
+            canvas: None,
             is_waiting: false,
         }
     }
@@ -86,6 +91,15 @@ impl Head {
                 is_preferred: true,
             }],
             can_vrr: false,
+            can_hdr: true,
+        }
+    }
+
+    fn format(&self) -> Fourcc {
+        if self.hdr.is_some() {
+            Fourcc::Abgr2101010
+        } else {
+            Fourcc::Abgr8888
         }
     }
 
@@ -115,6 +129,11 @@ impl Headless {
 
     fn draw(&mut self, state: &mut State, name: &Name) -> Result<(), String> {
         let renderer = &mut self.renderer;
+        let wanted = self.heads.iter().find(|head| head.name == *name);
+        let glow = wanted
+            .and_then(|head| head.hdr)
+            .map(|hdr| Glow::new(hdr, Panel::usual()));
+        state.set_glow(name, glow);
         state.photograph_for_picker(renderer, name);
         let (Some(monitor), Some(head)) = (
             state.monitor_named(name),
@@ -122,26 +141,33 @@ impl Headless {
         ) else {
             return Ok(());
         };
-        let elements = state.elements(renderer, monitor);
+        let elements = state.elements(renderer, monitor, Viewer::Screen);
         let size = head.mode.size;
         let mut target = match head.target.take() {
             Some(target) => target,
             None => {
                 let size = (size.w, size.h).into();
-                let texture = renderer
-                    .create_buffer(Fourcc::Abgr8888, size)
-                    .map_err(text)?;
+                let texture = renderer.create_buffer(head.format(), size).map_err(text)?;
                 (texture, OutputDamageTracker::from_output(&monitor.output))
             }
         };
+        let mut states = None;
+        let elements = if let Some(glow) = glow {
+            let drawn = hdr::drawn(&mut head.canvas, renderer, elements, monitor, glow)?;
+            states = drawn.1;
+            drawn.0
+        } else {
+            elements
+        };
         let (texture, tracker) = &mut target;
-        let states = {
+        let shown = {
             let mut bound = renderer.bind(texture).map_err(text)?;
             tracker
                 .render_output(renderer, &mut bound, 1, &elements, BACKGROUND)
                 .map_err(text)?
                 .states
         };
+        let states = states.unwrap_or(shown);
         head.target = Some(target);
         if let Some(mut feedback) = state.take_feedback(name, &states) {
             let refresh = Refresh::fixed(head.frame());
@@ -166,6 +192,8 @@ impl State {
             .filter(|(_, placed)| placed.is_on)
             .map(|(head, placed)| {
                 head.target = None;
+                head.canvas = None;
+                head.hdr = placed.hdr;
                 head.shown(placed)
             })
             .collect();
@@ -217,7 +245,7 @@ impl State {
             return;
         };
         let (size, scale) = (monitor.shown_size(), monitor.scale());
-        let scene = self.scene(renderer, monitor);
+        let scene = self.scene(renderer, monitor, Viewer::Picture);
         match photograph(renderer, &scene, BACKGROUND, size, scale) {
             Ok((image, texture)) => self.freeze(image, Some(texture)),
             Err(error) => self.end_pick(Err(error)),
@@ -256,7 +284,7 @@ pub fn run(screens: &[Wanted], file: PathBuf, command: Vec<OsString>) -> Result<
     if let Some(folder) = control::folder() {
         state.offer_control(&folder, &name)?;
     }
-    state.read_settings(file);
+    state.offer_settings(file)?;
     state.light_headless();
     state.warp_to_main();
     println!("{}", name.to_string_lossy());

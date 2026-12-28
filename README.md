@@ -113,11 +113,42 @@ terminal = "zestterm"
 
 [windows]
 gap = 12
+outer-gap = 12
 border = 2
+rounding = 10
 active = "#00d9fb"
 inactive = "#3d494c"
+opacity = 100
+inactive-opacity = 100
 focus-follows-mouse = true
 resize-on-border = true
+
+[shadow]
+enabled = true
+range = 18
+falloff = 3
+opacity = 73
+colour = "#000000"
+
+[blur]
+windows = true
+panels = true
+size = 5
+passes = 2
+vibrancy = 12
+noise = 1
+
+[animations]
+enabled = true
+speed = 100
+curve = "smooth"
+windows = "grow"
+movement = true
+workspaces = "slide"
+panels = true
+
+[panels]
+plain = "selection, hyprpicker"
 
 [keyboard]
 layout = "us"
@@ -157,6 +188,11 @@ discord = 7
 ```
 
 - The names for `[shortcuts]` are in `zwmctl options`. An empty text turns a shortcut off
+- `gap` is the space between windows, and `outer-gap` the space to the edges of the screen
+- Windows in fullscreen have no border, rounded corners, shadow or opacity
+- `[blur]` works behind windows and panels that are not opaque. `vibrancy` makes the blurred colours stronger, and `noise` hides steps between them. Both are in percent
+- `curve` is `smooth`, `gentle`, `overshoot` or `linear`. `windows` is `grow`, `fade` or `none`, for windows that open and close. `workspaces` is `slide`, `slide-vertical`, `fade` or `none`
+- `plain` has the names of panels without blur and animations
 - `repeated-shortcuts` repeat while the keys are held. `locked-shortcuts` also work while the screen is locked, as do media keys
 - `speed` is between -100 and 100
 - `hardware-cursor` lets the graphics card draw the pointer
@@ -176,12 +212,17 @@ on = true
 mode = "2560x1440@120"
 scale = 1.25
 rotation = 90
-vrr = false
+vrr = "fullscreen"
+hdr = true
+sdr-brightness = 203
+sdr-saturation = 100
 workspaces = [1, 2, 3]
 ```
 
 - In a window these settings are not used
-- `vrr` is read, but not used yet
+- `vrr` is `"off"`, `"fullscreen"` or `"always"`. It needs a screen with a variable refresh rate
+- `hdr` needs a screen with PQ and BT.2020 and a driver that can switch it. If the switch fails, the screen stays without HDR and the reason is in the log. `zwmctl monitors` shows whether HDR is on
+- `sdr-brightness` is the brightness of white in nits for programs without HDR, between 80 and 600. `sdr-saturation` is the strength of their colours in percent, between 50 and 200. Both are used while HDR is on
 - `arrangement` has the rows of screens from top to bottom, each from left to right. A screen that is missing is added to the last row
 - Without `main`, or when that screen is not connected, the largest screen is the main screen
 - Without `mode`, or when the screen does not have this mode, the screen chooses it
@@ -237,8 +278,10 @@ The socket is `$XDG_RUNTIME_DIR/zestwm/<display>.sock`, and its path is in `ZEST
 
 ## Limits
 
-- No HDR, no 10-bit colour and no variable refresh rate
-- No animations, shadows, blur or rounded corners
+- HDR is for Wayland programs with `color-management-v1`. X11 programs have none
+- Screenshots, screen sharing and the colour picker show HDR programs without HDR
+- No ICC profiles
+- While HDR is on, the graphics card does not draw the pointer
 - One graphics card
 - Pointers with an animated picture stand still, and there is no picture below the pointer while something is dragged
 - In a window of another session, the pointer cannot turn further than the edge of the window in games

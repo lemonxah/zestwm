@@ -1,6 +1,6 @@
 use crate::control::names;
 use crate::monitors::Name;
-use crate::render::{BACKGROUND, Element};
+use crate::render::{BACKGROUND, Element, Viewer};
 use crate::state::State;
 use crate::text;
 use smithay::backend::allocator::Fourcc;
@@ -178,9 +178,9 @@ impl State {
                 Subject::Monitor(_) => {
                     let monitor = state.monitor_named(&view.monitor).ok_or(gone)?;
                     if has_pointer {
-                        state.elements(renderer, monitor)
+                        state.elements(renderer, monitor, Viewer::Picture)
                     } else {
-                        state.scene(renderer, monitor)
+                        state.scene(renderer, monitor, Viewer::Picture)
                     }
                 }
                 Subject::Window(id) => {

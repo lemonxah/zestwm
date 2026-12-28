@@ -1,10 +1,11 @@
 use crate::buffers::Buffers;
-use crate::displays::{Placed, Rotation, Screen, Shape};
+use crate::displays::{Hdr, Placed, Rotation, Screen, Shape, Vrr};
+use crate::hdr::{self, Canvas, Glow, Panel};
 use crate::monitors::{Name, Shown};
-use crate::render::{BACKGROUND, Element};
+use crate::render::{BACKGROUND, Element, Viewer};
 use crate::state::State;
 use crate::text;
-use smithay::backend::allocator::Fourcc;
+use smithay::backend::allocator::{Fourcc, Modifier};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::drm::compositor::{FrameFlags, PrimaryPlaneElement};
@@ -43,7 +44,14 @@ type Drawing = DrmOutput<Allocator, Exporter, Feedback, DrmDeviceFd>;
 type Manager = DrmOutputManager<Allocator, Exporter, Feedback, DrmDeviceFd>;
 
 const FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Abgr8888];
+const DEEP_FORMATS: [Fourcc; 4] = [
+    Fourcc::Xbgr2101010,
+    Fourcc::Xrgb2101010,
+    Fourcc::Abgr2101010,
+    Fourcc::Argb2101010,
+];
 const PAUSE: Duration = Duration::from_millis(200);
+const SLOWEST: Duration = Duration::from_micros(20_833);
 const LEFT_BY_SESSIONS: [&str; 5] = [
     "HDR_OUTPUT_METADATA",
     "Colorspace",
@@ -62,10 +70,19 @@ struct Head {
     millimetres: Size<i32, Raw>,
     modes: Vec<Timing>,
     can_vrr: bool,
-    wants_vrr: bool,
+    vrr: Vrr,
     lit: Option<(Drawing, Timing)>,
     is_waiting: bool,
+    is_led: bool,
+    is_timed: bool,
+    drawn_at: Duration,
     problem: Option<String>,
+    panel: Option<Panel>,
+    hdr: Option<Hdr>,
+    glow: Option<Glow>,
+    canvas: Option<Canvas>,
+    refused: Option<Option<Glow>>,
+    is_lit: bool,
 }
 
 pub struct Graphics {
@@ -73,6 +90,7 @@ pub struct Graphics {
     is_active: bool,
     card: u64,
     manager: Manager,
+    memory: Allocator,
     scanner: DrmScanner,
     renderer: GlesRenderer,
     heads: Vec<Head>,
@@ -143,12 +161,35 @@ pub fn read_edid(data: &[u8]) -> Option<(String, String, String)> {
     ))
 }
 
-fn about(device: &DrmDevice, connector: connector::Handle) -> (String, String, String) {
+fn edid(device: &DrmDevice, connector: connector::Handle) -> Vec<u8> {
     property_of(device, connector, "EDID")
         .filter(|blob| *blob != 0)
         .and_then(|blob| device.get_property_blob(blob).ok())
-        .and_then(|data| read_edid(&data))
         .unwrap_or_default()
+}
+
+fn use_formats(
+    drawing: &Drawing,
+    memory: &Allocator,
+    renderer: &GlesRenderer,
+    codes: &[Fourcc],
+) -> Result<(), String> {
+    let known = renderer.egl_context().dmabuf_render_formats();
+    let mut problem = "the graphics driver has no fitting format".to_owned();
+    for code in codes {
+        let own = known.iter().filter(|format| format.code == *code);
+        let modifiers: Vec<Modifier> = own.map(|format| format.modifier).collect();
+        if modifiers.is_empty() {
+            continue;
+        }
+        let done = drawing
+            .with_compositor(|compositor| compositor.set_format(memory.clone(), *code, modifiers));
+        match done {
+            Ok(()) => return Ok(()),
+            Err(error) => problem = text(error),
+        }
+    }
+    Err(problem)
 }
 
 pub(crate) fn turned(rotation: Rotation) -> Transform {
@@ -187,7 +228,9 @@ impl Card {
 
 impl Head {
     fn new(device: &DrmDevice, info: &connector::Info, crtc: crtc::Handle) -> Self {
-        let (make, model, serial) = about(device, info.handle());
+        let edid = edid(device, info.handle());
+        let (make, model, serial) = read_edid(&edid).unwrap_or_default();
+        let panel = hdr::panel_of(&edid).filter(|_| hdr::can_switch(device, info.handle()));
         let (width, height) = info.size().unwrap_or((0, 0));
         Self {
             name: info.to_string().into(),
@@ -199,10 +242,19 @@ impl Head {
             millimetres: (width.cast_signed(), height.cast_signed()).into(),
             modes: info.modes().to_vec(),
             can_vrr: is_on(device, info.handle(), "vrr_capable"),
-            wants_vrr: false,
+            vrr: Vrr::Off,
             lit: None,
             is_waiting: false,
+            is_led: false,
+            is_timed: false,
+            drawn_at: Duration::ZERO,
             problem: None,
+            panel,
+            hdr: None,
+            glow: None,
+            canvas: None,
+            refused: None,
+            is_lit: false,
         }
     }
 
@@ -222,6 +274,7 @@ impl Head {
             model: self.model.clone(),
             modes: self.modes.iter().map(shape).collect(),
             can_vrr: self.can_vrr,
+            can_hdr: self.panel.is_some(),
         }
     }
 
@@ -239,6 +292,57 @@ impl Head {
             is_main: placed.is_main,
             spaces: placed.workspaces.clone(),
         })
+    }
+
+    fn go_dark(&mut self, device: &DrmDevice) {
+        if self.glow.take().is_some()
+            && let Err(error) = hdr::switch(device, self.connector, None)
+        {
+            eprintln!("zestwm: {}: HDR stays on: {error}", self.name);
+        }
+        self.canvas = None;
+        self.is_lit = false;
+        self.is_waiting = false;
+        self.lit = None;
+    }
+
+    fn switch_hdr(
+        &mut self,
+        device: &DrmDevice,
+        memory: &Allocator,
+        renderer: &GlesRenderer,
+    ) -> Result<(), String> {
+        let wanted = self.hdr.zip(self.panel);
+        let wanted = wanted.map(|(hdr, panel)| Glow::new(hdr, panel));
+        let Some((drawing, _)) = self.lit.as_ref().filter(|_| wanted != self.glow) else {
+            return Ok(());
+        };
+        if wanted.is_some() == self.glow.is_some() {
+            self.glow = wanted;
+            return Ok(());
+        }
+        if !self.is_lit || self.refused == Some(wanted) {
+            return Ok(());
+        }
+        self.refused = Some(wanted);
+        if wanted.is_some() {
+            use_formats(drawing, memory, renderer, &DEEP_FORMATS)?;
+        }
+        let panel = wanted.map(|glow| glow.panel);
+        if let Err(error) = hdr::switch(device, self.connector, panel) {
+            if wanted.is_some() {
+                use_formats(drawing, memory, renderer, &FORMATS)?;
+            }
+            return Err(error);
+        }
+        if wanted.is_none() {
+            self.canvas = None;
+            self.glow = None;
+            use_formats(drawing, memory, renderer, &FORMATS)?;
+        }
+        self.glow = wanted;
+        self.refused = None;
+        Ok(())
     }
 
     fn frame(&self) -> Duration {
@@ -265,9 +369,10 @@ impl Graphics {
             .ok()
             .and_then(|device| device.try_get_render_node().ok().flatten());
         let flags = GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT;
+        let memory = GbmAllocator::new(gbm.clone(), flags);
         let manager = DrmOutputManager::new(
             card.device,
-            GbmAllocator::new(gbm.clone(), flags),
+            memory.clone(),
             GbmFramebufferExporter::new(gbm.clone(), node.into()),
             Some(gbm),
             FORMATS,
@@ -278,6 +383,7 @@ impl Graphics {
             session,
             card: card.id,
             manager,
+            memory,
             scanner: DrmScanner::new(),
             renderer,
             heads: Vec::new(),
@@ -352,10 +458,12 @@ impl Graphics {
             state.displays.set_screens(screens);
             let mut shown = Vec::new();
             for (head, placed) in self.heads.iter_mut().zip(&placed) {
-                head.wants_vrr = placed.vrr;
+                head.vrr = placed.vrr;
+                head.hdr = placed.hdr;
+                head.refused = None;
                 match placed.is_on.then(|| head.shown(placed)).flatten() {
                     Some(new) => shown.push(new),
-                    None => head.lit = None,
+                    None => head.go_dark(self.manager.device()),
                 }
             }
             state.set_monitors(shown);
@@ -370,8 +478,9 @@ impl Graphics {
                     Ok(()) => true,
                     Err(error) => {
                         eprintln!("zestwm: {} does not show this mode: {error}", placed.name);
-                        if let Some(head) = self.head(&placed.name) {
-                            head.lit = None;
+                        let heads = self.heads.iter_mut();
+                        for head in heads.filter(|head| *head.name == *placed.name) {
+                            head.go_dark(self.manager.device());
                             head.modes.remove(at);
                         }
                         false
@@ -403,8 +512,7 @@ impl Graphics {
                 *now = timing;
                 return Ok(());
             }
-            head.lit = None;
-            head.is_waiting = false;
+            head.go_dark(self.manager.device());
         }
         let mut planes = self.manager.device().planes(&head.crtc).map_err(text)?;
         planes.overlay.clear();
@@ -423,6 +531,7 @@ impl Graphics {
             .map_err(text)?;
         head.lit = Some((drawing, timing));
         head.is_waiting = false;
+        head.is_lit = false;
         Ok(())
     }
 
@@ -432,11 +541,19 @@ impl Graphics {
         name: &Name,
     ) -> Result<Option<RenderElementStates>, String> {
         let renderer = &mut self.renderer;
+        if let Some(head) = self.heads.iter_mut().find(|head| head.name == *name) {
+            let device = self.manager.device();
+            if let Err(error) = head.switch_hdr(device, &self.memory, renderer) {
+                eprintln!("zestwm: {name}: HDR does not change: {error}");
+            }
+            let glow = head.glow;
+            state.set_glow(name, glow);
+        }
         state.photograph_for_picker(renderer, name);
         let Some(monitor) = state.monitor_named(name) else {
             return Ok(None);
         };
-        let elements = state.elements(renderer, monitor);
+        let elements = state.elements(renderer, monitor, Viewer::Screen);
         let is_fullscreen = !state.is_locked() && state.fullscreen_in(monitor.space).is_some();
         let Some(head) = self.heads.iter_mut().find(|head| head.name == *name) else {
             return Ok(None);
@@ -444,24 +561,39 @@ impl Graphics {
         let Some((drawing, _)) = &mut head.lit else {
             return Ok(None);
         };
-        let (connector, wants_vrr) = (head.connector, head.wants_vrr);
-        drawing.with_compositor(|compositor| {
+        let (connector, wanted) = (head.connector, head.vrr);
+        let is_variable = drawing.with_compositor(|compositor| {
             let support = compositor.vrr_supported(connector);
             let vrr = match support.unwrap_or(VrrSupport::NotSupported) {
                 VrrSupport::NotSupported => false,
-                VrrSupport::RequiresModeset => wants_vrr,
-                VrrSupport::Supported => wants_vrr && is_fullscreen,
+                VrrSupport::RequiresModeset => wanted != Vrr::Off,
+                VrrSupport::Supported => match wanted {
+                    Vrr::Off => false,
+                    Vrr::Fullscreen => is_fullscreen,
+                    Vrr::Always => true,
+                },
             };
             if compositor.vrr_enabled() != vrr
                 && let Err(error) = compositor.use_vrr(vrr)
             {
                 eprintln!("zestwm: {name}: variable refresh rate: {error}");
             }
+            compositor.vrr_enabled()
         });
+        head.is_led = is_variable && is_fullscreen;
         let mut flags = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT;
-        if state.config.pointer.hardware_cursor {
-            flags |= FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
-        }
+        let mut states = None;
+        let elements = if let Some(glow) = head.glow {
+            let drawn = hdr::drawn(&mut head.canvas, renderer, elements, monitor, glow)
+                .inspect_err(|_| head.hdr = None)?;
+            states = drawn.1;
+            drawn.0
+        } else {
+            if state.config.pointer.hardware_cursor {
+                flags |= FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+            }
+            elements
+        };
         let frame = drawing
             .render_frame(renderer, &elements, BACKGROUND, flags)
             .map_err(text)?;
@@ -473,12 +605,22 @@ impl Graphics {
         {
             element.sync.wait().map_err(text)?;
         }
-        let states = frame.states.clone();
+        let states = states.unwrap_or_else(|| frame.states.clone());
         drop(frame);
         let feedback = state.take_feedback(name, &states);
         drawing.queue_frame(feedback).map_err(text)?;
         head.is_waiting = true;
+        head.drawn_at = state.moment;
         Ok(Some(states))
+    }
+
+    fn leave_hdr(&mut self) {
+        let device = self.manager.device();
+        for head in &mut self.heads {
+            if head.glow.is_some() {
+                let _ = hdr::switch(device, head.connector, None);
+            }
+        }
     }
 
     fn darken(&mut self) {
@@ -501,6 +643,14 @@ impl Graphics {
             if let Ok(mut compositor) = compositor.lock() {
                 let _ = compositor.reset_state();
             }
+        }
+    }
+}
+
+impl Drop for Graphics {
+    fn drop(&mut self) {
+        if self.is_active {
+            self.leave_hdr();
         }
     }
 }
@@ -598,6 +748,7 @@ impl State {
     pub(crate) fn pause(&mut self) {
         if let Some(graphics) = &mut self.graphics {
             graphics.is_active = false;
+            graphics.leave_hdr();
             graphics.manager.pause();
         }
         self.confirm_lock();
@@ -621,6 +772,15 @@ impl State {
                 head.modes = info.modes().to_vec();
             }
             head.is_waiting = false;
+            head.is_lit = false;
+            head.canvas = None;
+            if head.glow.take().is_some()
+                && let Some((drawing, _)) = &head.lit
+                && let Err(error) =
+                    use_formats(drawing, &graphics.memory, &graphics.renderer, &FORMATS)
+            {
+                eprintln!("zestwm: {}: {error}", head.name);
+            }
         }
         self.redraw = true;
         self.look_for_monitors();
@@ -635,6 +795,16 @@ impl State {
             return;
         };
         head.is_waiting = false;
+        if !std::mem::replace(&mut head.is_lit, true) && head.hdr.is_some() {
+            let name = head.name.clone();
+            self.redraw_monitor(&name);
+        }
+        let Some(graphics) = &mut self.graphics else {
+            return;
+        };
+        let Some(head) = graphics.heads.iter_mut().find(|head| head.crtc == crtc) else {
+            return;
+        };
         let frame = head.frame();
         let Some((drawing, _)) = &mut head.lit else {
             return;
@@ -701,6 +871,29 @@ impl State {
         for name in due {
             self.draw_monitor(&name);
         }
+    }
+
+    pub(crate) fn pointer_can_wait(&mut self, name: &Name) -> bool {
+        let now = self.moment;
+        let Some(head) = self.graphics.as_mut().and_then(|own| own.head(name)) else {
+            return false;
+        };
+        let left = (head.drawn_at + SLOWEST).saturating_sub(now);
+        if !head.is_led || left.is_zero() {
+            return false;
+        }
+        if std::mem::replace(&mut head.is_timed, true) {
+            return true;
+        }
+        let name = name.clone();
+        let timer = Timer::from_duration(left);
+        let waiting = self.handle.insert_source(timer, move |_, (), state| {
+            if let Some(head) = state.graphics.as_mut().and_then(|own| own.head(&name)) {
+                head.is_timed = false;
+            }
+            TimeoutAction::Drop
+        });
+        waiting.is_ok()
     }
 
     fn draw_monitor(&mut self, name: &Name) {

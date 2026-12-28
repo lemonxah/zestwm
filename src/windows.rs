@@ -1,11 +1,11 @@
 use crate::config::colour;
 use crate::control::{close, names};
 use crate::focus::Focus;
+use crate::looks::{Look, Paint};
 use crate::monitors::{Monitor, Name};
 use crate::state::State;
 use crate::tree::{Area, Divider, Split};
 use smithay::backend::input::InputTime;
-use smithay::backend::renderer::element::solid::SolidColorBuffer;
 use smithay::desktop::utils::under_from_surface_tree;
 use smithay::desktop::{PopupManager, Window, WindowSurface, WindowSurfaceType};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -65,11 +65,11 @@ pub struct Pane {
     pub mode: Mode,
     pub is_fullscreen: bool,
     pub area: Area,
-    pub border: [SolidColorBuffer; 4],
     pub space: u32,
     pub(crate) handle: Option<ForeignToplevelHandle>,
+    pub(crate) look: Look,
+    pub(crate) thickness: i32,
     base: Point<i32, Logical>,
-    thickness: i32,
     floating: Area,
     edges: Edges,
 }
@@ -155,9 +155,9 @@ impl Pane {
             mode,
             is_fullscreen: false,
             area,
-            border: Default::default(),
             space: on.space,
             handle: None,
+            look: Look::new(area.to_f64()),
             base: on.area.loc,
             thickness,
             floating: if mode == Mode::Floating {
@@ -215,30 +215,6 @@ impl Pane {
             spare(inside.size.h, content.size.h),
         ));
         inside.loc + offset - content.loc
-    }
-
-    pub fn sides(&self) -> [Area; 4] {
-        let Area { loc, size } = self.area;
-        let border = self.thickness;
-        let height = (size.h - 2 * border).max(0);
-        [
-            Area::new(loc, (size.w, border).into()),
-            Area::new(
-                (loc.x, loc.y + size.h - border).into(),
-                (size.w, border).into(),
-            ),
-            Area::new((loc.x, loc.y + border).into(), (border, height).into()),
-            Area::new(
-                (loc.x + size.w - border, loc.y + border).into(),
-                (border, height).into(),
-            ),
-        ]
-    }
-
-    fn paint(&mut self, color: [f32; 4]) {
-        for (side, buffer) in self.sides().into_iter().zip(&mut self.border) {
-            buffer.update(side.size, color);
-        }
     }
 
     fn place_floating(&mut self, is_dragged: bool) {
@@ -319,7 +295,7 @@ fn suggest(
 impl State {
     pub(crate) fn workarea(&self, monitor: &Monitor) -> Area {
         let Area { loc, size } = monitor.free_area();
-        let gap = self.config.windows.gap;
+        let gap = self.config.windows.outer_gap;
         let shrink = |length: i32| (length - 2 * gap).max(1);
         Area::new(
             loc + Point::from((gap, gap)),
@@ -327,14 +303,32 @@ impl State {
         )
     }
 
-    fn border_colour(&self, is_active: bool) -> [f32; 4] {
+    fn paint(&self, is_active: bool) -> Paint {
         let windows = &self.config.windows;
-        let wanted = if is_active {
-            &windows.active
+        let (wanted, opacity) = if is_active {
+            (&windows.active, windows.opacity)
         } else {
-            &windows.inactive
+            (&windows.inactive, windows.inactive_opacity)
         };
-        colour(wanted).unwrap_or_default()
+        Paint {
+            colour: colour(wanted).unwrap_or_default(),
+            opacity: f64::from(opacity) / 100.0,
+        }
+    }
+
+    fn repaint(&mut self) {
+        let now = self.now();
+        let jumps = self.jumps || self.drag.is_some();
+        let paints = [self.paint(false), self.paint(true)];
+        let shown: Vec<bool> = self
+            .panes
+            .iter()
+            .map(|pane| self.is_visible(pane))
+            .collect();
+        for (pane, is_shown) in self.panes.iter_mut().zip(shown) {
+            let paint = paints[usize::from(self.focused.as_ref() == Some(&pane.window))];
+            pane.follow(now, &self.config.animations, is_shown, jumps, paint);
+        }
     }
 
     pub fn focused(&self) -> Option<&Window> {
@@ -563,6 +557,7 @@ impl State {
         let had_focus = self.focused() == Some(window);
         let number = self.pane(window).map(|pane| pane.space);
         self.waiting.retain(|waiting| waiting.window != *window);
+        self.leave_window(window);
         let Some(at) = self.panes.iter().position(|pane| pane.window == *window) else {
             return;
         };
@@ -592,7 +587,6 @@ impl State {
     }
 
     pub fn arrange(&mut self) {
-        let focused = self.focused().cloned();
         let gap = self.config.windows.gap;
         let places: Vec<(u32, Area, Area, Tiles)> = self
             .spaces
@@ -606,7 +600,6 @@ impl State {
             .collect();
         let dragged = self.drag.as_ref().map(|drag| drag.window.clone());
         let border = self.config.windows.border;
-        let (active, inactive) = (self.border_colour(true), self.border_colour(false));
         for pane in &mut self.panes {
             let Some((_, screen, bounds, tiled)) =
                 places.iter().find(|(number, ..)| *number == pane.space)
@@ -622,10 +615,9 @@ impl State {
             } else if let Some((_, area)) = tiled.iter().find(|(known, _)| *known == pane.window) {
                 pane.area = *area;
             }
-            let is_active = focused.as_ref() == Some(&pane.window);
-            pane.paint(if is_active { active } else { inactive });
             pane.tell(bounds.size);
         }
+        self.repaint();
         for monitor in &mut self.monitors {
             let size = monitor.area.size;
             monitor.backdrop.update(size, [0.0, 0.0, 0.0, 1.0]);
@@ -639,14 +631,14 @@ impl State {
             .drag
             .as_ref()
             .is_some_and(|drag| drag.window == *window);
-        let color = self.border_colour(self.focused() == Some(window));
+        let (now, animations) = (self.now(), self.config.animations.clone());
         if let Some(pane) = self.pane_mut(window)
             && pane.mode == Mode::Floating
             && !pane.is_fullscreen
             && window.is_wayland()
         {
             pane.place_floating(is_dragged);
-            pane.paint(color);
+            pane.follow_client(now, &animations);
         }
     }
 
@@ -664,10 +656,9 @@ impl State {
                 let _ = xwm.raise_window(surface);
             }
         }
-        let (active, inactive) = (self.border_colour(true), self.border_colour(false));
-        for pane in &mut self.panes {
+        self.repaint();
+        for pane in &self.panes {
             let is_active = window.as_ref() == Some(&pane.window);
-            pane.paint(if is_active { active } else { inactive });
             pane.window.set_activated(is_active);
             if let Some(toplevel) = pane.window.toplevel()
                 && toplevel.is_initial_configure_sent()

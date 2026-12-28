@@ -47,6 +47,9 @@ use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_surface_v
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::{
     self, ExtSessionLockV1,
 };
+use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
+    Primaries, TransferFunction,
+};
 use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_v1::{
     self, ZwpLockedPointerV1,
 };
@@ -98,6 +101,7 @@ pub struct Seen {
     pub is_lock_refused: bool,
     pub listed: Vec<Listed>,
     pub capture: Capture,
+    pub colours: Colours,
 }
 
 #[derive(Default)]
@@ -106,6 +110,15 @@ pub struct Listed {
     pub title: String,
     pub app: String,
     pub is_closed: bool,
+}
+
+#[derive(Default)]
+pub struct Colours {
+    pub is_ready: bool,
+    pub curve: Option<TransferFunction>,
+    pub primaries: Option<Primaries>,
+    pub white: u32,
+    pub is_told: bool,
 }
 
 #[derive(Default)]

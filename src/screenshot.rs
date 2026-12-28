@@ -1,6 +1,6 @@
 use crate::lens::Image;
 use crate::monitors::Name;
-use crate::render::{BACKGROUND, photograph};
+use crate::render::{BACKGROUND, Viewer, photograph};
 use crate::state::State;
 use crate::text;
 use smithay::backend::renderer::gles::GlesRenderer;
@@ -58,9 +58,10 @@ impl State {
         }
         .name
         .clone();
+        self.moment = self.now();
         let (image, _) = self.with_renderer(|state, renderer| {
             let monitor = state.monitor_named(&name).ok_or("the screen is gone")?;
-            let elements = state.elements(renderer, monitor);
+            let elements = state.elements(renderer, monitor, Viewer::Picture);
             let (size, scale) = (monitor.shown_size(), monitor.scale());
             photograph(renderer, &elements, BACKGROUND, size, scale)
         })?;

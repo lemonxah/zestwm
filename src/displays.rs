@@ -14,6 +14,9 @@ const ID: &str = "displays.";
 const MAIN: &str = "displays.main";
 const ARRANGEMENT: &str = "displays.arrangement";
 const WORKSPACES: &str = ".workspaces";
+const SAFE: [&str; 3] = [WORKSPACES, ".sdr-brightness", ".sdr-saturation"];
+pub const BRIGHTNESS: (i32, i32) = (80, 600);
+pub const SATURATION: (i32, i32) = (50, 200);
 const SMALLEST: f64 = 0.5;
 const LARGEST: f64 = 4.0;
 const SCALES: [f64; 9] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0];
@@ -38,14 +41,39 @@ pub enum Rotation {
     ThreeQuarters,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "Wish")]
+pub enum Vrr {
+    #[default]
+    Off,
+    Fullscreen,
+    Always,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Wish {
+    Switch(bool),
+    Name(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hdr {
+    pub brightness: i32,
+    pub saturation: i32,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "kebab-case")]
 pub struct Display {
     pub on: bool,
     pub mode: Option<Mode>,
     pub scale: f64,
     pub rotation: Rotation,
-    pub vrr: bool,
+    pub vrr: Vrr,
+    pub hdr: bool,
+    pub sdr_brightness: i32,
+    pub sdr_saturation: i32,
     pub workspaces: Vec<u32>,
 }
 
@@ -73,6 +101,7 @@ pub struct Screen {
     pub model: String,
     pub modes: Vec<Shape>,
     pub can_vrr: bool,
+    pub can_hdr: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +112,8 @@ pub struct Placed {
     pub mode: Option<usize>,
     pub scale: f64,
     pub rotation: Rotation,
-    pub vrr: bool,
+    pub vrr: Vrr,
+    pub hdr: Option<Hdr>,
     pub workspaces: Vec<u32>,
     pub area: Area,
 }
@@ -133,6 +163,43 @@ impl TryFrom<i64> for Rotation {
     }
 }
 
+impl TryFrom<Wish> for Vrr {
+    type Error = String;
+
+    fn try_from(wish: Wish) -> Result<Self, String> {
+        match wish {
+            Wish::Switch(true) => Ok(Self::Fullscreen),
+            Wish::Switch(false) => Ok(Self::Off),
+            Wish::Name(name) => Self::ALL
+                .into_iter()
+                .find(|known| known.name() == name)
+                .ok_or_else(|| {
+                    format!("the variable refresh rate {name} is not off, fullscreen or always")
+                }),
+        }
+    }
+}
+
+impl Vrr {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Fullscreen, Self::Always];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fullscreen => "fullscreen",
+            Self::Always => "always",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Fullscreen => "For the window in fullscreen",
+            Self::Always => "Always",
+        }
+    }
+}
+
 impl Rotation {
     pub const ALL: [Self; 4] = [Self::None, Self::Quarter, Self::Half, Self::ThreeQuarters];
 
@@ -162,7 +229,10 @@ impl Default for Display {
             mode: None,
             scale: 1.0,
             rotation: Rotation::None,
-            vrr: false,
+            vrr: Vrr::Off,
+            hdr: false,
+            sdr_brightness: 203,
+            sdr_saturation: 100,
             workspaces: Vec::new(),
         }
     }
@@ -257,6 +327,11 @@ impl Displays {
                     "displays.{name}.scale has to be between {SMALLEST} and {LARGEST}"
                 ));
             }
+            let name_of = |part: &str| format!("displays.{name}.{part}");
+            let brightness = display.sdr_brightness;
+            config::within(&name_of("sdr-brightness"), brightness, BRIGHTNESS)?;
+            let saturation = display.sdr_saturation;
+            config::within(&name_of("sdr-saturation"), saturation, SATURATION)?;
             if display.workspaces.contains(&0) {
                 return Err(format!("displays.{name}.workspaces start with 1"));
             }
@@ -282,7 +357,11 @@ impl Displays {
                     mode,
                     scale: own.scale,
                     rotation: own.rotation,
-                    vrr: own.vrr && screen.can_vrr,
+                    vrr: if screen.can_vrr { own.vrr } else { Vrr::Off },
+                    hdr: (own.hdr && screen.can_hdr).then_some(Hdr {
+                        brightness: own.sdr_brightness,
+                        saturation: own.sdr_saturation,
+                    }),
                     workspaces: own.workspaces.clone(),
                     area: mode
                         .map(|at| Area::from_size(size(&screen.modes[at], &own)))
@@ -457,9 +536,17 @@ impl Displays {
             ),
         ]);
         if screen.can_vrr {
+            let kinds = Vrr::ALL
+                .iter()
+                .map(|kind| Choice::new(kind.name(), kind.label()))
+                .collect();
             let label = "Variable refresh rate";
-            let help = "For the window in fullscreen.";
-            fields.push(Field::toggle(&id("vrr"), label, own.vrr, false).help(help));
+            let help = "The screen waits for the next picture of a game.";
+            let field = Field::choice(&id("vrr"), label, own.vrr.name(), "off", kinds);
+            fields.push(field.help(help));
+        }
+        if screen.can_hdr {
+            fields.extend(light(&own, id));
         }
         let numbers: Vec<String> = own.workspaces.iter().map(ToString::to_string).collect();
         fields.push(
@@ -469,6 +556,7 @@ impl Displays {
         Group::new(&screen.title(), fields)
     }
 
+    #[allow(clippy::cast_possible_truncation)]
     pub(crate) fn written(&self, id: &str, value: &Value) -> Option<toml_edit::Value> {
         if id == ARRANGEMENT {
             let rows: Rows = serde_json::from_value(value.clone()).ok()?;
@@ -489,6 +577,7 @@ impl Displays {
         }
         match value {
             Value::Bool(value) => Some((*value).into()),
+            Value::Number(number) => number.as_f64().map(|number| (number.round() as i64).into()),
             Value::String(text) => Some(text.parse().unwrap_or_else(|_| text.as_str().into())),
             _ => None,
         }
@@ -550,7 +639,9 @@ impl Shared {
 }
 
 pub(crate) fn is_risky(id: &str) -> bool {
-    id.starts_with(ID) && ![MAIN, ARRANGEMENT].contains(&id) && !id.ends_with(WORKSPACES)
+    id.starts_with(ID)
+        && ![MAIN, ARRANGEMENT].contains(&id)
+        && !SAFE.iter().any(|name| id.ends_with(name))
 }
 
 pub(crate) fn is_own(id: &str) -> bool {
@@ -560,6 +651,33 @@ pub(crate) fn is_own(id: &str) -> bool {
 fn short(number: f64) -> String {
     let text = format!("{number:.2}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+fn light(own: &Display, id: impl Fn(&str) -> String) -> [Field; 3] {
+    let usual = Display::default();
+    let range = |(min, max): (i32, i32), step: f64| (min.into(), max.into(), step);
+    [
+        Field::toggle(&id("hdr"), "HDR", own.hdr, usual.hdr)
+            .help("Screenshots and screen sharing stay without HDR."),
+        Field::number(
+            &id("sdr-brightness"),
+            "Brightness of everything else",
+            own.sdr_brightness.into(),
+            usual.sdr_brightness.into(),
+            range(BRIGHTNESS, 1.0),
+        )
+        .unit("nits")
+        .help("How bright white is in programs without HDR, while HDR is on."),
+        Field::number(
+            &id("sdr-saturation"),
+            "Colours of everything else",
+            own.sdr_saturation.into(),
+            usual.sdr_saturation.into(),
+            range(SATURATION, 1.0),
+        )
+        .unit("%")
+        .help("How strong the colours of programs without HDR are, while HDR is on."),
+    ]
 }
 
 fn unset(id: &str, label: &str, value: Option<&str>, options: Vec<Choice>, unset: &str) -> Field {
@@ -848,5 +966,51 @@ mod tests {
             let mut ids = group.fields.iter().map(|field| &field.id);
             ids.all(|id| !id.ends_with(".vrr"))
         }));
+    }
+
+    #[test]
+    fn the_variable_refresh_rate_has_a_name_or_is_a_switch() {
+        let mut screens = three();
+        screens[2].can_vrr = true;
+        for (text, vrr) in [
+            ("true", Vrr::Fullscreen),
+            ("false", Vrr::Off),
+            ("\"off\"", Vrr::Off),
+            ("\"fullscreen\"", Vrr::Fullscreen),
+            ("\"always\"", Vrr::Always),
+        ] {
+            let own = wanted(&format!(
+                "[displays.DP-3]\nvrr = {text}\n[displays.DP-1]\nvrr = {text}"
+            ));
+            let placed = own.resolve(&screens);
+            assert_eq!((placed[0].vrr, placed[2].vrr), (Vrr::Off, vrr));
+        }
+        let wrong = config::Config::read("[displays.DP-3]\nvrr = \"often\"");
+        assert!(wrong.unwrap_err().contains("often"));
+    }
+
+    #[test]
+    fn hdr_is_only_for_screens_that_can_show_it() {
+        let mut screens = three();
+        screens[2].can_hdr = true;
+        let own = wanted(
+            "[displays.DP-3]\nhdr = true\nsdr-brightness = 300\nsdr-saturation = 145\n[displays.DP-1]\nhdr = true",
+        );
+        let placed = own.resolve(&screens);
+        assert_eq!(placed[0].hdr, None);
+        let hdr = Hdr {
+            brightness: 300,
+            saturation: 145,
+        };
+        assert_eq!(placed[2].hdr, Some(hdr));
+        let page = own.page(&screens, false).unwrap();
+        let mut ids = page.groups.iter().flat_map(|group| &group.fields);
+        assert!(ids.any(|field| field.id == "displays.DP-3.sdr-brightness"));
+        assert!(is_risky("displays.DP-3.hdr") && is_risky("displays.DP-3.vrr"));
+        assert!(!is_risky("displays.DP-3.sdr-brightness"));
+        let written = own.written("displays.DP-3.sdr-brightness", &300.0.into());
+        assert_eq!(written.unwrap().as_integer(), Some(300));
+        let wrong = config::Config::read("[displays.DP-3]\nsdr-brightness = 10");
+        assert!(wrong.unwrap_err().contains("sdr-brightness"));
     }
 }
