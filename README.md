@@ -223,6 +223,7 @@ workspaces = [1, 2, 3]
 - `vrr` is `"off"`, `"fullscreen"` or `"always"`. It needs a screen with a variable refresh rate
 - `hdr` needs a screen with PQ and BT.2020 and a driver that can switch it. If the switch fails, the screen stays without HDR and the reason is in the log. `zwmctl monitors` shows whether HDR is on
 - `sdr-brightness` is the brightness of white in nits for programs without HDR, between 80 and 600. `sdr-saturation` is the strength of their colours in percent, between 50 and 200. Both are used while HDR is on
+- Programs with HDR in a tile or a floating window get softer highlights when they are brighter than the screen. A fullscreen window is not changed
 - `arrangement` has the rows of screens from top to bottom, each from left to right. A screen that is missing is added to the last row
 - Without `main`, or when that screen is not connected, the largest screen is the main screen
 - Without `mode`, or when the screen does not have this mode, the screen chooses it

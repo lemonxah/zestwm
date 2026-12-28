@@ -340,11 +340,16 @@ fn content_of(states: &SurfaceData) -> Option<Content> {
     tint.current().0.as_ref()?.content()
 }
 
-pub(crate) fn lights_of(surface: &WlSurface, glow: Option<Glow>) -> Vec<(Id, Light)> {
+pub(crate) fn lights_of(
+    surface: &WlSurface,
+    glow: Option<Glow>,
+    is_kept: bool,
+) -> Vec<(Id, Light)> {
     let mut lights = Vec::new();
     let mut add = |surface: &WlSurface, states: &SurfaceData| {
         if let Some(content) = content_of(states) {
-            lights.push((Id::from_wayland_resource(surface), content.light(glow)));
+            let light = content.light(glow, is_kept);
+            lights.push((Id::from_wayland_resource(surface), light));
         }
     };
     if surface.alive() {

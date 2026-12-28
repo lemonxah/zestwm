@@ -211,7 +211,7 @@ fn in_usual_light(
     drawn: Vec<Surface>,
     scale: f64,
 ) -> Vec<Element> {
-    let lights = lights_of(surface, None);
+    let lights = lights_of(surface, None, false);
     let effects = Effects::of(renderer).filter(|_| !lights.is_empty());
     let Some(effects) = effects else {
         return drawn.into_iter().map(Element::from).collect();
@@ -588,7 +588,8 @@ impl State {
             radius: framed.radius,
         };
         let root = Id::from_wayland_resource(&surface);
-        let lights = lights_of(&surface, brush.glow);
+        let is_kept = brush.glow.is_some() && pane.is_fullscreen;
+        let lights = lights_of(&surface, brush.glow, is_kept);
         let at = view.at(origin);
         let drawn = draw_tree(renderer, &surface, at, scale, short(own * alpha), kind);
         let mut elements: Vec<Element> = drawn

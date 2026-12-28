@@ -206,7 +206,7 @@ impl Glow {
 
 impl Content {
     #[allow(clippy::cast_possible_truncation)]
-    pub fn light(self, glow: Option<Glow>) -> Light {
+    pub fn light(self, glow: Option<Glow>, is_kept: bool) -> Light {
         let (kind, power) = match self.curve {
             Curve::Power(power) => (1.0, power),
             Curve::Pq => (2.0, 1.0),
@@ -218,7 +218,7 @@ impl Content {
         };
         let limit = glow.map_or(1.0, |glow| (glow.panel.peak / glow.white).max(1.0));
         let (peak, knee) = (self.peak / white, limit * KNEE);
-        let press = if peak > limit * CLOSE {
+        let press = if peak > limit * CLOSE && !is_kept {
             1.0 / (limit - knee) - 1.0 / (peak - knee)
         } else {
             0.0
@@ -630,16 +630,50 @@ mod tests {
                 ..Panel::usual()
             },
         };
-        assert!(content.light(Some(glow(1200.0))).press == 0.0);
-        assert!(content.light(Some(glow(980.0))).press == 0.0);
+        assert!(content.light(Some(glow(1200.0)), false).press == 0.0);
+        assert!(content.light(Some(glow(980.0)), false).press == 0.0);
+        assert!(content.light(Some(glow(300.0)), true).press == 0.0);
         for (glow, peak, limit) in [
             (Some(glow(400.0)), 5.0, 2.0),
             (None, 1000.0 / USUAL_WHITE, 1.0),
         ] {
-            let light = content.light(glow);
+            let light = content.light(glow, false);
             let (knee, press) = (f64::from(light.knee), f64::from(light.press));
             let over = peak - knee;
             assert!((knee + over / (1.0 + over * press) - limit).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_fullscreen_game_is_as_bright_below_the_pointer_as_without_it() {
+        let game = Content {
+            curve: Curve::Pq,
+            primaries: BT2020,
+            unit: BRIGHTEST,
+            white: USUAL_WHITE,
+            peak: 4000.0,
+            is_absolute: true,
+        };
+        let glow = Glow {
+            white: 245.0,
+            saturation: 1.08,
+            panel: Panel {
+                peak: 301.8,
+                ..Panel::usual()
+            },
+        };
+        let light = game.light(Some(glow), true);
+        assert!(light.press == 0.0);
+        let matrix = |columns: [f32; 9]| {
+            Matrix(std::array::from_fn(|row| {
+                std::array::from_fn(|column| columns[column * 3 + row].into())
+            }))
+        };
+        let both = matrix(glow.output()).times(matrix(light.gamut));
+        for colour in [[1.0; 3], [0.02, 0.01, 0.4], [0.0, 0.05, 0.0]] {
+            for (shown, sent) in both.on(colour).into_iter().zip(colour) {
+                assert!((shown - sent).abs() < 1e-4, "{shown} is not {sent}");
+            }
         }
     }
 
