@@ -1,6 +1,6 @@
 pkgname=zestwm
-pkgver=0.1.6
-_tag=v0.1.6
+pkgver=0.1.7
+_tag=v0.1.7
 pkgrel=1
 pkgdesc="Tiling Wayland compositor with HDR, screen capture and a colour picker"
 arch=('x86_64')
