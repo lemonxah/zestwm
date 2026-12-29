@@ -25,6 +25,20 @@ terminal = "foot"
 first = "touch /tmp/started"
 """
 
+OTHER_CARD = """
+set -e
+modprobe vkms create_default_dev=0
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+mkdir /sys/kernel/config/vkms/other
+cd /sys/kernel/config/vkms/other
+mkdir planes/plane crtcs/crtc encoders/encoder connectors/connector
+echo 1 > planes/plane/type
+ln -s "$PWD/crtcs/crtc" planes/plane/possible_crtcs/
+ln -s "$PWD/crtcs/crtc" encoders/encoder/possible_crtcs/
+ln -s "$PWD/encoders/encoder" connectors/connector/possible_encoders/
+echo 1 > enabled
+"""
+
 
 def step(machine, text):
     print(f"{time.monotonic() - START:5.1f} s  {machine.name}: {text}", flush=True)
@@ -296,7 +310,242 @@ def capture(machine):
     step(machine, "the screen is still drawn afterwards")
 
 
-SCENARIOS = {scenario.__name__: scenario for scenario in (basics, monitors, console, pointer, capture)}
+def gamma(machine):
+    begin(machine, "sudo sh -c 'echo 0000:00:01.0 > /sys/bus/pci/drivers/virtio-pci/unbind; modprobe vkms'")
+    checksum = "cd /sys/kernel/debug/dri/?/crtc-0/crc && echo auto > control && timeout 3 head -n 4 data | tail -n 1 | cut -d\" \" -f2-"
+
+    def shown():
+        before = None
+        for _ in range(20):
+            time.sleep(0.4)
+            now = machine.run(f"sudo sh -c '{checksum}'")
+            if now and now == before:
+                return now
+            before = now
+        raise RuntimeError("the checksum of the screen does not settle")
+
+    def way():
+        return ask(machine, "monitors")[0]["gamma"]
+
+    machine.press("meta_l", "ret")
+    windows(machine, 1)
+    machine.move(-5000, -5000)
+    name = ask(machine, "monitors")[0]["name"]
+    display = ask(machine, "instances")[0]
+    environment = f"XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY={display}"
+    picture = f"{environment} timeout 5 grim -t ppm - | sha256sum"
+    plain, taken = shown(), machine.run(picture)
+    assert way() is None
+    dim = lambda: machine.run(f"{environment} setsid wlsunset -t 3000 -T 3001 -l 0 -L 0 > /tmp/wlsunset.log 2>&1 & sleep 1")
+    dim()
+    assert way() == "hardware", way()
+    warm = shown()
+    assert warm != plain, warm
+    assert machine.run(picture) == taken
+    step(machine, "the graphics card changes the colours, and pictures do not have them")
+
+    control(machine, "dispatch screens off")
+    time.sleep(1.5)
+    assert kernel(machine, "active=1") == 0
+    control(machine, "dispatch screens on")
+    assert shown() == warm
+    step(machine, "the colours stay when the screen turns off and on")
+
+    active = "cat /sys/class/tty/tty0/active"
+    for turn in range(2):
+        machine.run("sudo chvt 3")
+        machine.wait("the text console", active, lambda output: output == "tty3")
+        time.sleep(0.8)
+        machine.run("sudo chvt 1")
+        machine.wait("the session", active, lambda output: output == "tty1")
+        assert shown() == warm
+    step(machine, "the colours stay after a text console")
+
+    small = CONFIG + f'\n[displays.{name}]\nmode = "800x600"\n'
+    machine.run("cat > .config/zestwm/config.toml", text=small.encode())
+    control(machine, "reload")
+    until(machine, "the small mode", "monitors", lambda monitors: monitors[0]["width"] == 800)
+    warm = shown()
+    machine.run("pkill -x wlsunset")
+    until(machine, "the usual colours", "monitors", lambda monitors: monitors[0]["gamma"] is None)
+    assert shown() != warm
+    machine.run("cat > .config/zestwm/config.toml", text=CONFIG.encode())
+    control(machine, "reload")
+    until(machine, "the first mode", "monitors", lambda monitors: monitors[0]["width"] != 800)
+    assert shown() == plain
+    step(machine, "the colours stay in another mode, and end with the program")
+    log = machine.run("sudo journalctl -b -t zestwm --no-pager -o cat | grep -i gamma || true")
+    assert not log, log
+
+
+
+DEVICES = """
+import fcntl, os, struct, sys, time
+EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
+def ioc(number, size=4):
+    return 0x40000000 | size << 16 | 0x55 << 8 | number
+class Device:
+    def __init__(self, name, product, keys, axes, wheels=(), direct=None):
+        self.file = os.open("/dev/uinput", os.O_WRONLY)
+        for kind in (EV_KEY, EV_REL, EV_ABS):
+            fcntl.ioctl(self.file, ioc(100), kind)
+        for key in keys:
+            fcntl.ioctl(self.file, ioc(101), key)
+        for wheel in wheels:
+            fcntl.ioctl(self.file, ioc(102), wheel)
+        if direct is not None:
+            fcntl.ioctl(self.file, ioc(110), direct)
+        for axis, (low, high, resolution) in axes.items():
+            fcntl.ioctl(self.file, ioc(103), axis)
+            fcntl.ioctl(self.file, ioc(4, 28), struct.pack("=H2x6i", axis, 0, low, high, 0, 0, resolution))
+        fcntl.ioctl(self.file, ioc(3, 92), struct.pack("=4H80sI", 3, 0x1234, product, 1, name.encode(), 0))
+        fcntl.ioctl(self.file, 0x5501)
+    def send(self, *events):
+        for kind, code, value in (*events, (EV_SYN, 0, 0)):
+            os.write(self.file, struct.pack("=qqHHi", 0, 0, kind, code, value))
+        time.sleep(0.05)
+pen = Device("Test Pen", 1, [0x140, 0x14a, 0x14b], {0: (0, 20000, 100), 1: (0, 10000, 100), 24: (0, 2047, 0)})
+pad = Device("Test Pad", 2, [0x14b, *range(0x100, 0x104)], {0: (0, 1, 0), 1: (0, 1, 0), 8: (0, 71, 0), 40: (0, 15, 0)}, [8])
+def fingers(width, height):
+    return {0: (0, width, 40), 1: (0, height, 40), 47: (0, 4, 0), 53: (0, width, 40), 54: (0, height, 40), 57: (0, 65535, 0)}
+screen = Device("Test Screen", 3, [0x14a], fingers(16000, 9000), direct=1)
+touchpad = Device("Test Touchpad", 4, [0x110, 0x14a, 0x145, 0x14d, 0x14e], fingers(4000, 2400), direct=0)
+print("ready", flush=True)
+for line in sys.stdin:
+    device, *events = line.split()
+    numbers = [tuple(map(int, event.split(","))) for event in events]
+    {"pen": pen, "pad": pad, "screen": screen, "touchpad": touchpad}[device].send(*numbers)
+"""
+
+
+def devices(machine):
+    begin(machine)
+    machine.run("printf 'cat > /home/tester/typed' > keep.sh")
+    control(machine, "dispatch exec foot sh /home/tester/keep.sh")
+    windows(machine, 1)
+    machine.run("cat > devices.py", text=DEVICES.encode())
+    machine.run("mkfifo events && sudo systemd-run -q --unit=devices sh -c 'exec python3 /home/tester/devices.py <> /home/tester/events'")
+
+    def send(*lines):
+        machine.run("cat > events", text="".join(f"{line}\n" for line in lines).encode())
+        time.sleep(0.4)
+
+    def kinds():
+        return {device["name"]: device["kinds"] for device in ask(machine, "devices")}
+
+    until(machine, "the tablet", "devices", lambda known: any(device["name"] == "Test Pad" for device in known))
+    known = kinds()
+    assert "pen" in known["Test Pen"] and "pad" in known["Test Pad"], known
+    step(machine, "a pen tablet is found")
+
+    send("pen 1,320,1 3,0,10000 3,1,5000", "pen 3,0,5000 3,1,2500")
+    monitor = ask(machine, "monitors")[0]
+    at = ask(machine, "cursorpos")
+    wanted = monitor["width"] / monitor["scale"] / 4, monitor["height"] / monitor["scale"] / 4
+    assert abs(at["x"] - wanted[0]) < 3 and abs(at["y"] - wanted[1]) < 3, (at, wanted)
+    send("pen 1,320,0")
+    step(machine, "the pen moves the pointer")
+
+    for part, keys in {"button-1": "x", "button-2": "Shift", "ring-1-right": "r", "ring-1-left": "l", "dial-1-right": "d", "dial-1-left": "u"}.items():
+        control(machine, f"keyword 'pads.Test Pad:{part}' {keys}")
+    send("pad 1,256,1 3,40,15", "pad 1,256,0 3,40,0")
+    send("pad 1,257,1 3,40,15", "pad 1,256,1", "pad 1,256,0", "pad 1,257,0 3,40,0")
+    send("pad 3,8,10 3,40,15", "pad 3,8,14", "pad 3,8,17", "pad 3,8,10", "pad 3,8,0 3,40,0")
+    send("pad 2,8,-1", "pad 2,8,2")
+    machine.press("ret")
+    machine.press("ctrl", "d")
+    typed = machine.run("sleep 0.5; cat typed").strip()
+    assert typed.startswith("xX") and "r" in typed and typed.endswith("lduu"), typed
+    step(machine, f"buttons, the ring and the dial send keys ({typed})")
+
+    def slot(number, *place, lands=False):
+        track = [f"3,57,{number + 1}"] if lands else []
+        return " ".join([f"3,47,{number}", *track, f"3,53,{place[0]}", f"3,54,{place[1]}"])
+
+    send("screen " + slot(0, 12000, 6750, lands=True) + " 1,330,1 3,0,12000 3,1,6750")
+    at = ask(machine, "cursorpos")
+    assert abs(at["x"] - wanted[0] * 3) < 3 and abs(at["y"] - wanted[1] * 3) < 3, at
+    send("screen " + slot(0, 8000, 4500), "screen 3,47,0 3,57,-1 1,330,0")
+    at = ask(machine, "cursorpos")
+    assert abs(at["x"] - wanted[0] * 2) < 3 and abs(at["y"] - wanted[1] * 2) < 3, at
+    step(machine, "a finger on the touch screen is the pointer in a program without touch")
+
+    space = ask(machine, "monitors")[0]["workspace"]
+    control(machine, "dispatch exec foot")
+    windows(machine, 1)
+    control(machine, f"dispatch workspace {space + 1}")
+    control(machine, "dispatch exec foot")
+    windows(machine, 2)
+
+    def swipe(way):
+        start = 2000 - way * 1000
+        places = [(start - 600, 1200), (start, 1200), (start + 600, 1200)]
+        lines = ["touchpad " + " ".join(slot(number, *place, lands=True) for number, place in enumerate(places)) + " 1,330,1 1,334,1"]
+        for part in range(1, 9):
+            lines.append("touchpad " + " ".join(slot(number, x + way * part * 250, y) for number, (x, y) in enumerate(places)))
+        send(*lines, "touchpad " + " ".join(f"3,47,{number} 3,57,-1" for number in range(3)) + " 1,330,0 1,334,0")
+
+    for way, wanted_space in ((1, space), (-1, space + 1)):
+        swipe(way)
+        until(machine, f"workspace {wanted_space}", "monitors", lambda monitors: monitors[0]["workspace"] == wanted_space)
+    step(machine, "three fingers on the touchpad change the workspace")
+
+    machine.run("sudo systemctl stop devices")
+    until(machine, "the tablet to go", "devices", lambda known: all(device["name"] != "Test Pad" for device in known))
+    log = machine.run("sudo journalctl -b -t zestwm --no-pager -o cat | grep '^zestwm:' || true")
+    assert not log, log
+    step(machine, "the devices can be removed")
+
+
+def cards(machine):
+    begin(machine)
+    machine.press("meta_l", "ret")
+    windows(machine, 1)
+    first = ask(machine, "monitors")[0]["name"]
+    machine.run("sudo sh", text=OTHER_CARD.encode())
+    known = until(machine, "the monitor of the other card", "monitors", lambda monitors: len(monitors) == 2)
+    second = known[1]["name"]
+    step(machine, f"{first} is joined by {second} of another graphics card")
+
+    def pictures():
+        return machine.run("sudo sh -c 'cat /sys/kernel/debug/dri/*/state' | grep fb= | sort")
+
+    space = known[1]["workspace"]
+    control(machine, f"dispatch move-to-workspace {space}")
+    until(machine, "the window on the other card", "clients", lambda known: known[0]["monitor"] == second and known[0]["visible"])
+    seen = set()
+    for _ in range(6):
+        machine.type("a")
+        time.sleep(0.4)
+        seen.add(pictures())
+    assert len(seen) > 1, seen
+    machine.run("XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=$(ls /run/user/1000 | grep -xE 'wayland-[0-9]+' | head -1) grim -o " + second + " other.png")
+    step(machine, "a window is drawn there")
+
+    active = "cat /sys/class/tty/tty0/active"
+    machine.run("sudo chvt 3")
+    machine.wait("the text console", active, lambda output: output == "tty3")
+    machine.run("sudo chvt 1")
+    machine.wait("the session", active, lambda output: output == "tty1")
+    time.sleep(1)
+    before = pictures()
+    machine.type("b")
+    time.sleep(0.5)
+    assert pictures() != before, before
+    step(machine, "both cards return from a text console")
+
+    machine.run("sudo sh -c 'echo 0 > /sys/kernel/config/vkms/other/enabled'")
+    until(machine, "the first monitor alone", "monitors", lambda monitors: [monitor["name"] for monitor in monitors] == [first])
+    until(machine, "the window to come back", "clients", lambda known: known[0]["monitor"] == first)
+    machine.run("sudo sh -c 'echo 1 > /sys/kernel/config/vkms/other/enabled'")
+    until(machine, "the other monitor again", "monitors", lambda monitors: len(monitors) == 2)
+    step(machine, "the other card can be removed and added")
+
+    log = machine.run("sudo journalctl -b -t zestwm --no-pager -o cat | grep '^zestwm:' | grep -v 'Permission denied' || true")
+    assert not log, log
+
+
+SCENARIOS = {scenario.__name__: scenario for scenario in (basics, monitors, console, pointer, capture, gamma, cards, devices)}
 
 
 def run(name, number, prepared):

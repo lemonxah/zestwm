@@ -12,7 +12,9 @@ trap 'rm -rf "$WORK"' EXIT
 TREE="$WORK/zestwm"
 OUT="$PWD/target/packages"
 
-cargo build --release --locked
+DIALS=()
+if pkg-config --atleast-version=1.26 libinput; then DIALS=(--features dials); fi
+cargo build --release --locked "${DIALS[@]}"
 mkdir -p "$TREE/DEBIAN" "$WORK/debian" "$OUT"
 pkg/stage.sh "$TREE/usr" "$CARGO_TARGET_DIR/release"
 install -Dm644 LICENSE "$TREE/usr/share/doc/zestwm/copyright"

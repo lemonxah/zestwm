@@ -23,6 +23,7 @@ const PANELS: u32 = 200;
 const SMALL: f64 = 0.96;
 
 pub(crate) type Spot = Rectangle<f64, Logical>;
+pub(crate) type Ring = [[f32; 4]; 3];
 
 #[derive(Clone, Copy)]
 pub(crate) struct Pace {
@@ -33,11 +34,13 @@ pub(crate) struct Pace {
 pub(crate) struct Look {
     pub place: Moving<Spot>,
     pub frame: Moving<f64>,
-    pub colour: Moving<[f32; 4]>,
+    pub ring: Moving<Ring>,
+    pub glow: Moving<f64>,
     pub opacity: Moving<f64>,
     pub opening: Moving<f64>,
     pub border: Id,
     pub shadow: Id,
+    pub halo: Id,
     is_new: bool,
     is_landing: bool,
     picture: Option<GlesTexture>,
@@ -45,7 +48,8 @@ pub(crate) struct Look {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Paint {
-    pub colour: [f32; 4],
+    pub ring: Ring,
+    pub glow: f64,
     pub opacity: f64,
 }
 
@@ -54,7 +58,8 @@ pub(crate) enum Origin {
         space: u32,
         is_floating: bool,
         thickness: f64,
-        colour: [f32; 4],
+        ring: Ring,
+        glow: f64,
         grows: bool,
         frame: f64,
     },
@@ -65,6 +70,7 @@ pub(crate) struct Ghost {
     pub id: Id,
     pub border: Id,
     pub shadow: Id,
+    pub halo: Id,
     pub texture: GlesTexture,
     pub place: Spot,
     pub opacity: f64,
@@ -129,11 +135,13 @@ impl Look {
         Self {
             place: Moving::still(place),
             frame: Moving::still(1.0),
-            colour: Moving::still([0.0; 4]),
+            ring: Moving::still(Ring::default()),
+            glow: Moving::still(0.0),
             opacity: Moving::still(1.0),
             opening: Moving::still(1.0),
             border: Id::new(),
             shadow: Id::new(),
+            halo: Id::new(),
             is_new: true,
             is_landing: false,
             picture: None,
@@ -147,12 +155,26 @@ impl Look {
         self.is_landing = true;
     }
 
+    pub fn opens_again(&mut self) {
+        self.is_new = true;
+    }
+
+    pub fn starts_at(&mut self, place: Spot, frame: f64) {
+        self.place = Moving::still(place);
+        self.frame = Moving::still(frame);
+        self.opening = Moving::still(1.0);
+        self.is_new = false;
+    }
+
     pub fn changes_shape(&self, now: Duration) -> bool {
         self.place.is_moving(now) || self.frame.is_moving(now) || self.opening.is_moving(now)
     }
 
     pub fn is_moving(&self, now: Duration) -> bool {
-        self.changes_shape(now) || self.colour.is_moving(now) || self.opacity.is_moving(now)
+        self.changes_shape(now)
+            || self.ring.is_moving(now)
+            || self.glow.is_moving(now)
+            || self.opacity.is_moving(now)
     }
 }
 
@@ -231,10 +253,12 @@ impl Pane {
             pace.go(&mut look.frame, frame, now, MOVING);
         }
         if is_first || !is_shown {
-            look.colour = Moving::still(paint.colour);
+            look.ring = Moving::still(paint.ring);
+            look.glow = Moving::still(paint.glow);
             look.opacity = Moving::still(paint.opacity);
         } else {
-            pace.go(&mut look.colour, paint.colour, now, COLOURING);
+            pace.go(&mut look.ring, paint.ring, now, COLOURING);
+            pace.go(&mut look.glow, paint.glow, now, COLOURING);
             pace.go(&mut look.opacity, paint.opacity, now, COLOURING);
         }
         if !is_shown {
@@ -411,7 +435,8 @@ impl State {
             space: pane.space,
             is_floating: !pane.is_tiled() || carried.is_some(),
             thickness: pane.thickness.into(),
-            colour: look.colour.at(now),
+            ring: look.ring.at(now),
+            glow: look.glow.at(now),
             grows,
             frame,
         };
@@ -422,6 +447,7 @@ impl State {
             id: Id::new(),
             border: Id::new(),
             shadow: Id::new(),
+            halo: Id::new(),
             texture,
             place,
             opacity: if is_fullscreen { 1.0 } else { opacity },
@@ -495,6 +521,7 @@ impl State {
             id: Id::new(),
             border: Id::new(),
             shadow: Id::new(),
+            halo: Id::new(),
             texture,
             place,
             opacity: 1.0,

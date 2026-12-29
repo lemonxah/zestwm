@@ -1,8 +1,8 @@
 pkgname=zestwm
 pkgver=0.1.5
 _tag=v0.1.5
-pkgrel=1
-pkgdesc="Tiling Wayland compositor"
+pkgrel=2
+pkgdesc="Tiling Wayland compositor with HDR, screen capture and a colour picker"
 arch=('x86_64')
 url="https://github.com/lemonxah/zestwm"
 license=('MIT')
@@ -33,6 +33,7 @@ optdepends=(
   'zestterm: the terminal that Super+Return opens'
 )
 makedepends=('cargo' 'git' 'pkgconf')
+provides=('wayland-compositor')
 backup=('etc/xdg/xdg-desktop-portal-wlr/zestwm')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
 sha256sums=('SKIP')
@@ -47,7 +48,7 @@ build() {
   cd "$pkgname-${_tag#v}"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR="${ZESTWM_TARGET_DIR:-target}"
-  cargo build --frozen --release
+  cargo build --frozen --release --features dials
 }
 
 package() {

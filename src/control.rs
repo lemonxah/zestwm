@@ -1,12 +1,13 @@
 use crate::binds::{Action, Shortcut};
 use crate::config;
+use crate::extras::icon_of;
 use crate::monitors::keep_inside;
 use crate::picker::Wish;
 use crate::settings;
 use crate::state::State;
 use crate::text;
 use crate::tree::Area;
-use crate::windows::{Mode, Pane};
+use crate::windows::{Mode, Pane, surface_of};
 use serde_json::{Value, json};
 use smithay::backend::input::{ButtonState, InputTime};
 use smithay::desktop::{Window, WindowSurface};
@@ -32,6 +33,7 @@ pub struct Control {
     pub path: PathBuf,
     listeners: Vec<UnixStream>,
     told: BTreeMap<u64, Value>,
+    captures: BTreeMap<u64, Value>,
     screens: Value,
 }
 
@@ -71,6 +73,10 @@ fn button_named(name: &str) -> Result<u32, String> {
     }
 }
 
+pub(crate) fn number(word: &str) -> Result<f64, String> {
+    word.parse().map_err(|_| format!("{word} is not a number"))
+}
+
 fn numbers<const N: usize>(words: &[String]) -> Result<[i32; N], String> {
     let numbers: Vec<i32> = words
         .iter()
@@ -96,6 +102,7 @@ impl State {
             path,
             listeners: Vec::new(),
             told: BTreeMap::new(),
+            captures: BTreeMap::new(),
             screens: Value::Null,
         });
         let source = Generic::new(listener, Interest::READ, Wake::Level);
@@ -161,12 +168,14 @@ impl State {
         };
         if words.first().is_some_and(|word| word == "events") {
             let known = self.known_windows();
+            let captures = self.known_captures();
             let screens = json!([self.known_monitors(), self.known_workspaces()]);
             if let (Some(control), Ok(listener)) = (&mut self.control, stream.try_clone())
                 && send(stream, &json!({"ok": null})).is_ok()
             {
                 if control.listeners.is_empty() {
                     control.told = known;
+                    control.captures = captures;
                     control.screens = screens;
                 }
                 control.listeners.push(listener);
@@ -202,22 +211,25 @@ impl State {
                 .map_or(Value::Null, |pane| self.told_of(pane))),
             ("monitors", []) => Ok(self.known_monitors()),
             ("workspaces", []) => Ok(self.known_workspaces()),
+            ("devices", []) => Ok(self.known_devices()),
+            ("app-shortcuts", []) => Ok(self.known_shortcuts()),
+            ("captures", []) => Ok(self.known_captures().into_values().collect()),
             ("locked", []) => Ok(json!({"locked": self.is_locked()})),
             ("screenshot", [file, rest @ ..]) if rest.len() < 2 => {
                 let monitor = rest.first().map(String::as_str);
                 self.screenshot(monitor, Path::new(file))
                     .map(|()| Value::Null)
             }
-            ("input", rest) => self.play(rest).map(|()| Value::Null),
+            ("input", rest) => self.play_from_outside(rest).map(|()| Value::Null),
             ("cursorpos", []) => {
                 let at = self.pointer.current_location();
                 Ok(json!({"x": at.x, "y": at.y}))
             }
             ("binds", []) => Ok(self.told_of_shortcuts()),
             ("options", []) => {
-                Ok(settings::values(&self.config, &self.displays.screens()).collect())
+                Ok(settings::values(&self.config, &self.displays, &self.registered).collect())
             }
-            ("getoption", [id]) => settings::values(&self.config, &self.displays.screens())
+            ("getoption", [id]) => settings::values(&self.config, &self.displays, &self.registered)
                 .find(|value| value["id"] == id.as_str())
                 .ok_or_else(|| format!("{id} is not known")),
             ("keyword", [id, value]) => self.keyword(id, value).map(|()| Value::Null),
@@ -240,7 +252,8 @@ impl State {
     }
 
     fn keyword(&mut self, id: &str, value: &str) -> Result<(), String> {
-        if settings::values(&self.config, &self.displays.screens()).all(|known| known["id"] != id)
+        if settings::values(&self.config, &self.displays, &self.registered)
+            .all(|known| known["id"] != id)
             && !settings::is_listed(id)
         {
             return Err(format!("{id} is not known"));
@@ -270,17 +283,18 @@ impl State {
         self.problem.clone().map_or(Ok(()), Err)
     }
 
-    fn play(&mut self, words: &[String]) -> Result<(), String> {
+    fn play_from_outside(&mut self, words: &[String]) -> Result<(), String> {
         if self.headless.is_none() {
             return Err("input works in a headless session only".into());
         }
-        let now = InputTime::now();
-        let number = |word: &str| -> Result<f64, String> {
-            word.parse().map_err(|_| format!("{word} is not a number"))
-        };
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        self.play(&words)
+    }
+
+    pub fn play(&mut self, words: &[&str]) -> Result<(), String> {
+        let now = InputTime::now();
         self.is_used();
-        match words[..] {
+        match *words {
             ["point", x, y] => {
                 let at = keep_inside(&self.areas(), (number(x)?, number(y)?).into());
                 self.point(at, now);
@@ -302,6 +316,17 @@ impl State {
                 for letter in text.chars() {
                     self.strike(&xkb::keysym_get_name(xkb::utf32_to_keysym(letter.into())))?;
                 }
+            }
+            ["pen", ref words @ ..] => self.play_pen(words, now)?,
+            ["pad", ref words @ ..] => self.play_pad(words, now)?,
+            ["touch", ref words @ ..] => self.play_touch(words, now)?,
+            ["swipe", fingers, x, y] => {
+                let fingers = fingers
+                    .parse()
+                    .map_err(|_| "the fingers are not a number")?;
+                self.swipe_begins(fingers, now);
+                self.swipe_moves((number(x)?, number(y)?).into(), now);
+                self.swipe_ends(false, now);
             }
             _ => return Err(format!("{} is not known", words.join(" "))),
         }
@@ -353,6 +378,7 @@ impl State {
                 self.move_to_space(&window, number);
                 Ok(())
             }
+            ("map-device", [name, screen]) => self.map_device(name, screen),
             ("focus-monitor", [name]) => {
                 let monitor = self.monitor_named(name);
                 let space = monitor
@@ -389,6 +415,10 @@ impl State {
                         let window = self.window_with(id)?;
                         self.toggle_fullscreen_of(&window);
                     }
+                    (Action::PutAside, [id]) => {
+                        let window = self.window_with(id)?;
+                        self.put_aside(&window);
+                    }
                     (Action::Float, [id]) => {
                         let window = self.window_with(id)?;
                         self.toggle_floating_of(&window);
@@ -403,17 +433,26 @@ impl State {
     fn told_of(&self, pane: &Pane) -> Value {
         let (title, class) = names(&pane.window);
         let Area { loc, size } = pane.area;
+        let surface = surface_of(&pane.window);
+        let space = self.shown_tab_of(pane).unwrap_or(pane).space;
+        let tabs = self.tabs_of(pane).iter();
+        let tabs = tabs.filter_map(|tab| Some(self.pane(&tab.window)?.id));
+        let tabs: Vec<u64> = tabs.collect();
         json!({
             "id": pane.id,
             "title": title,
             "class": class,
+            "icon": surface.as_ref().and_then(icon_of),
+            "tag": surface.as_ref().and_then(|surface| self.tags.get(surface)),
             "pid": self.process_of(&pane.window),
             "x11": pane.window.is_x11(),
             "floating": pane.mode == Mode::Floating,
             "fullscreen": pane.is_fullscreen,
             "focused": self.focused() == Some(&pane.window),
-            "workspace": pane.space,
-            "monitor": *self.monitor_of(pane.space).name,
+            "workspace": space,
+            "monitor": *self.monitor_of(space).name,
+            "aside": pane.is_aside(),
+            "tabs": tabs,
             "visible": self.is_visible(pane),
             "x": loc.x,
             "y": loc.y,
@@ -482,6 +521,8 @@ impl State {
                     "on": !self.is_dark,
                     "main": monitor.name == *main,
                     "hdr": monitor.glow.is_some(),
+                    "tearing": self.graphics.as_ref().is_some_and(|own| own.tears_on(&monitor.name)),
+                    "gamma": self.way_of_ramp_on(&monitor.name),
                     "focused": monitor.name == *active,
                 })
             })
@@ -515,13 +556,21 @@ impl State {
             .commands
             .iter()
             .map(|(keys, command)| (keys.as_str(), Shortcut::Command(command.clone())));
+        let apps = self
+            .config
+            .app_shortcuts
+            .iter()
+            .filter(|(_, keys)| !keys.is_empty())
+            .map(|(name, keys)| (keys.as_str(), Shortcut::App(name.clone())));
         actions
             .chain(commands)
+            .chain(apps)
             .map(|(keys, shortcut)| match shortcut {
                 Shortcut::Action(action) => json!({"keys": keys, "dispatch": action.name()}),
                 Shortcut::Command(command) => {
                     json!({"keys": keys, "dispatch": format!("exec {command}")})
                 }
+                Shortcut::App(name) => json!({"keys": keys, "app": name}),
             })
             .collect()
     }
@@ -535,6 +584,7 @@ impl State {
             return;
         }
         let known = self.known_windows();
+        let captures = self.known_captures();
         let (monitors, workspaces) = (self.known_monitors(), self.known_workspaces());
         let screens = json!([monitors, workspaces]);
         let Some(control) = &mut self.control else {
@@ -574,7 +624,15 @@ impl State {
                 Some(_) => {}
             }
         }
+        for (name, one, other) in [
+            ("capture-stopped", &control.captures, &captures),
+            ("capture-started", &captures, &control.captures),
+        ] {
+            let new = one.iter().filter(|(id, _)| !other.contains_key(id));
+            events.extend(new.map(|(_, capture)| json!({"event": name, "capture": capture})));
+        }
         control.told = known;
+        control.captures = captures;
         control.tell(&events);
     }
 

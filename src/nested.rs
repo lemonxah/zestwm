@@ -1,4 +1,5 @@
 use crate::buffers::Buffers;
+use crate::hdr::{self, Canvas, Finish};
 use crate::lens::font;
 use crate::monitors::Name;
 use crate::render::{BACKGROUND, Viewer};
@@ -10,7 +11,7 @@ use smithay::backend::SwapBuffersError;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::damage::{Error as DamageError, OutputDamageTracker};
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, ffi};
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::calloop::{EventLoop, LoopSignal};
@@ -32,11 +33,19 @@ const FRAME: Duration = Duration::from_micros(16_667);
 pub struct Nested {
     window: WinitGraphicsBackend<GlesRenderer>,
     tracker: OutputDamageTracker,
+    canvas: Option<Canvas>,
     frames: u64,
 }
 
 fn tracker(size: Size<i32, Physical>, scale: f64) -> OutputDamageTracker {
     OutputDamageTracker::new(size, scale, Transform::Flipped180)
+}
+
+#[allow(unsafe_code)]
+fn leave_canvas(renderer: &mut GlesRenderer) -> Result<(), String> {
+    renderer
+        .with_context(|gl| unsafe { gl.BindFramebuffer(ffi::FRAMEBUFFER, 0) })
+        .map_err(text)
 }
 
 impl Nested {
@@ -66,7 +75,28 @@ impl Nested {
             return Ok(());
         };
         let elements = state.elements(self.window.renderer(), monitor, Viewer::Screen);
-        let states = {
+        let ramp = state.ramp_on(name);
+        let finish = Finish {
+            glow: None,
+            ramp,
+            profile: state.profile_on(name),
+        };
+        let mut states = None;
+        let elements = if finish.is_needed() {
+            let renderer = self.window.renderer();
+            let drawn = hdr::drawn(&mut self.canvas, renderer, elements, monitor, finish);
+            if drawn.is_err() {
+                state.refuse_ramp_on(name);
+            }
+            let (elements, own) = drawn?;
+            states = own;
+            elements
+        } else {
+            self.canvas = None;
+            elements
+        };
+        leave_canvas(self.window.renderer())?;
+        let shown = {
             let (renderer, mut target) = self.window.bind().map_err(text)?;
             self.tracker
                 .render_output(renderer, &mut target, 0, &elements, BACKGROUND)
@@ -76,6 +106,7 @@ impl Nested {
                 })?
                 .states
         };
+        let states = states.unwrap_or(shown);
         self.window.submit(None).map_err(text)?;
         if let Some(mut feedback) = state.take_feedback(name, &states) {
             self.frames += 1;
@@ -144,6 +175,7 @@ pub fn run(command: Vec<OsString>) -> Result<(), String> {
     let mut nested = Nested {
         window,
         tracker: tracker(size, scale),
+        canvas: None,
         frames: 0,
     };
     let buffers = Buffers::of(nested.renderer());

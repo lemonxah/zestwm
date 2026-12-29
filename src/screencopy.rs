@@ -1,3 +1,4 @@
+use crate::extras::is_trusted;
 use crate::capture::{DEPTH, Shot, draw};
 use crate::monitors::{Monitor, Name};
 use crate::render::Viewer;
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 const VERSION: u32 = 3;
 const STILL: Duration = Duration::from_millis(100);
 const MOST: usize = 32;
+const QUIET: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq)]
 struct Memory {
@@ -57,6 +59,14 @@ pub struct Picture {
     past: Past,
 }
 
+pub(crate) struct Reel {
+    past: Past,
+    pub(crate) monitor: Name,
+    pub(crate) client: Client,
+    pub(crate) stream: Option<u64>,
+    used: Instant,
+}
+
 pub(crate) struct Copy {
     frame: ZwlrScreencopyFrameV1,
     buffer: WlBuffer,
@@ -80,6 +90,12 @@ impl Past {
             past.remove(0);
         }
         past.push(new);
+    }
+}
+
+impl Reel {
+    fn is_of(&self, past: &Past, monitor: &str) -> bool {
+        Arc::ptr_eq(&self.past.0, &past.0) && *self.monitor == *monitor
     }
 }
 
@@ -183,7 +199,44 @@ impl State {
         done.is_ok()
     }
 
+    fn note_copy(&mut self, past: &Past, monitor: &Name, client: &Client) {
+        let mut reels = self.captures.reels.iter();
+        let Some(at) = reels.position(|reel| reel.is_of(past, monitor)) else {
+            self.captures.reels.push(Reel {
+                past: past.clone(),
+                monitor: monitor.clone(),
+                client: client.clone(),
+                stream: None,
+                used: Instant::now(),
+            });
+            return;
+        };
+        if self.captures.reels[at].stream.is_none() {
+            self.captures.reels[at].stream = Some(self.captures.next_stream());
+        }
+        self.captures.reels[at].used = Instant::now();
+    }
+
+    fn drop_quiet_reels(&mut self) {
+        let mut reels = std::mem::take(&mut self.captures.reels);
+        reels.retain(|reel| {
+            let mut pictures = self
+                .captures
+                .copies
+                .iter()
+                .filter_map(|copy| copy.frame.data());
+            let is_waiting = pictures.any(|picture: &Picture| {
+                let monitor = picture.monitor(self);
+                monitor.is_some_and(|monitor| reel.is_of(&picture.past, &monitor.name))
+            });
+            let is_there = self.monitor_named(&reel.monitor).is_some();
+            is_there && (is_waiting || reel.used.elapsed() < QUIET)
+        });
+        self.captures.reels = reels;
+    }
+
     pub(crate) fn take_copies(&mut self) {
+        self.drop_quiet_reels();
         for copy in std::mem::take(&mut self.captures.copies) {
             let Some(picture) = copy.frame.data::<Picture>() else {
                 continue;
@@ -214,6 +267,10 @@ impl State {
                 }
                 picture.past.keep(new);
             }
+            let mut reels = self.captures.reels.iter_mut();
+            if let Some(reel) = reels.find(|reel| reel.is_of(&picture.past, &name)) {
+                reel.used = Instant::now();
+            }
             let number = |value: i32| u32::try_from(value).unwrap_or_default();
             copy.frame.flags(Flags::empty());
             if copy.needs_change {
@@ -230,6 +287,10 @@ impl State {
 }
 
 impl GlobalDispatch2<ZwlrScreencopyManagerV1, State> for Offer {
+    fn can_view(&self, client: &Client) -> bool {
+        is_trusted(client)
+    }
+
     fn bind(
         &self,
         _: &mut State,
@@ -310,13 +371,18 @@ impl Dispatch2<ZwlrScreencopyManagerV1, State> for Manager {
             frame.buffer_done();
         }
     }
+
+    fn destroyed(&self, state: &mut State, _: ClientId, _: &ZwlrScreencopyManagerV1) {
+        let reels = &mut state.captures.reels;
+        reels.retain(|reel| !Arc::ptr_eq(&reel.past.0, &self.0.0));
+    }
 }
 
 impl Dispatch2<ZwlrScreencopyFrameV1, State> for Picture {
     fn request(
         &self,
         state: &mut State,
-        _: &Client,
+        client: &Client,
         frame: &ZwlrScreencopyFrameV1,
         request: zwlr_screencopy_frame_v1::Request,
         _: &DisplayHandle,
@@ -338,6 +404,9 @@ impl Dispatch2<ZwlrScreencopyFrameV1, State> for Picture {
         if !self.fits(&buffer) {
             frame.post_error(Error::InvalidBuffer, "the buffer does not fit the frame");
             return;
+        }
+        if let Some(name) = self.monitor(state).map(|monitor| monitor.name.clone()) {
+            state.note_copy(&self.past, &name, client);
         }
         state.captures.copies.push(Copy {
             frame: frame.clone(),

@@ -1,11 +1,16 @@
 use crate::binds::Action;
 use crate::config::{
-    self, BLUR_PASSES, BLUR_SIZES, BORDERS, Change, Config, DELAYS, FALLOFFS, GAPS, NOISES,
-    OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS, SHADOW_RANGES, SPEEDS, Switching,
+    self, ANGLES, BLUR_PASSES, BLUR_SIZES, BORDERS, Change, Config, DELAYS, FALLOFFS, FINGERS,
+    GAPS, NOISES, OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS, SHADOW_RANGES, SPEEDS,
+    Switching,
 };
-use crate::displays::{self, Screen, Shared};
+use crate::devices;
+use crate::displays::{self, Shared};
 use crate::motion::Curve;
 use crate::picker::{Format, SIZES, ZOOMS};
+use crate::portal::{self, Portal};
+use crate::registered::{self, Registered, spelled, title_of};
+use crate::rules;
 use crate::state::State;
 use crate::text;
 use serde_json::{Value, json};
@@ -19,6 +24,7 @@ use zestshell_settings_protocol::{
     Changes, Choice, Description, Field, Group, Kind, PROTOCOL, Page,
 };
 
+const SETTINGS: &str = "zestshell-settings";
 const NAME: &str = "org.zest.Wm";
 const COMMANDS: Listed = Listed {
     table: "commands.",
@@ -58,12 +64,15 @@ struct Listed {
 
 pub enum Message {
     Reload,
+    Registered,
+    Show,
     Tell(Tell),
 }
 
 pub struct Settings {
     file: PathBuf,
     displays: Shared,
+    registered: Registered,
     undone_after: Duration,
     sender: Option<Sender<Message>>,
 }
@@ -87,6 +96,9 @@ impl Listed {
 
 pub(crate) fn is_listed(id: &str) -> bool {
     LISTS.iter().any(|list| id.starts_with(list.table))
+        || [devices::ID, rules::TABLE]
+            .iter()
+            .any(|table| id.starts_with(table))
 }
 
 fn listed(title: &str, groups: Vec<Group>) -> Page {
@@ -94,7 +106,41 @@ fn listed(title: &str, groups: Vec<Group>) -> Page {
     Page::new(title, groups.into_iter().filter(is_used).collect())
 }
 
-fn shortcuts(config: &Config) -> Page {
+fn app_shortcuts(config: &Config, registered: &Registered) -> Vec<Group> {
+    let mut apps: BTreeMap<String, Vec<Field>> = BTreeMap::new();
+    let running = registered.listed();
+    for own in &running {
+        let keys = config.app_shortcuts.get(&own.name);
+        let field = Field::text(
+            &format!("{}{}", registered::TABLE, own.name),
+            &own.asked.label,
+            keys.map_or("", String::as_str),
+            "",
+        );
+        let field = match spelled(&own.asked.suggested) {
+            Some(suggested) => field.help(format!("Suggested: {suggested}")),
+            None => field,
+        };
+        apps.entry(title_of(&own.app)).or_default().push(field);
+    }
+    for (name, keys) in &config.app_shortcuts {
+        let is_running = running.iter().any(|own| own.name == *name);
+        if is_running || keys.is_empty() {
+            continue;
+        }
+        let (app, id) = name.split_once(':').unwrap_or(("", name));
+        let id_of_field = format!("{}{name}", registered::TABLE);
+        let field = Field::text(&id_of_field, id, keys, "").help("The program is not running.");
+        apps.entry(title_of(app)).or_default().push(field);
+    }
+    let groups = apps.into_iter().map(|(app, fields)| {
+        Group::new(&app, fields)
+            .note("The program asked for these global shortcuts. They work while other windows have the focus. Empty turns one off.")
+    });
+    groups.collect()
+}
+
+fn shortcuts(config: &Config, registered: &Registered) -> Page {
     let actions = Action::ALL.into_iter().map(|action| {
         Field::text(
             &format!("shortcuts.{}", action.name()),
@@ -114,7 +160,8 @@ fn shortcuts(config: &Config) -> Page {
             .note("An empty command removes the shortcut."),
         Group::new("Add a program", new),
     ];
-    listed("Shortcuts", groups)
+    let groups = groups.into_iter().chain(app_shortcuts(config, registered));
+    listed("Shortcuts", groups.collect())
 }
 
 fn number(id: &str, label: &str, (own, usual): (i32, i32), range: (f64, f64, f64)) -> Field {
@@ -201,9 +248,58 @@ fn windows(config: &Config) -> Page {
     let groups = vec![
         Group::new("Gaps", layout),
         Group::new("Look", look).note("Windows in fullscreen have no border, corners or opacity."),
+        Group::new("Colour gradient", gradient(config))
+            .note("The border with focus goes from its own colour over the middle to the end."),
         Group::new("Use", use_of),
     ];
     Page::new("Windows", groups)
+}
+
+fn gradient(config: &Config) -> Vec<Field> {
+    let (own, usual) = (&config.gradient, config::Gradient::default());
+    vec![
+        Field::toggle("gradient.enabled", "Gradient", own.enabled, usual.enabled),
+        colour("gradient.middle", "Middle", &own.middle, &usual.middle),
+        colour("gradient.end", "End", &own.end, &usual.end),
+        number(
+            "gradient.angle",
+            "Angle",
+            (own.angle, usual.angle),
+            range(ANGLES, 1),
+        )
+        .unit("°")
+        .help("0 goes from left to right, 90 from top to bottom."),
+    ]
+}
+
+fn glow(config: &Config) -> Vec<Field> {
+    let (own, usual) = (&config.glow, config::Glow::default());
+    vec![
+        Field::toggle("glow.enabled", "Glow", own.enabled, usual.enabled)
+            .help("Around the window with focus."),
+        number(
+            "glow.range",
+            "Size",
+            (own.range, usual.range),
+            range(SHADOW_RANGES, 1),
+        )
+        .unit("px"),
+        number(
+            "glow.falloff",
+            "Falloff",
+            (own.falloff, usual.falloff),
+            range(FALLOFFS, 1),
+        )
+        .help("Higher values keep the glow closer to the window."),
+        number(
+            "glow.opacity",
+            "Strength",
+            (own.opacity, usual.opacity),
+            range(PERCENTS, 1),
+        )
+        .unit("%"),
+        colour("glow.colour", "Colour", &own.colour, &usual.colour),
+    ]
 }
 
 fn effects(config: &Config) -> Page {
@@ -288,6 +384,7 @@ fn effects(config: &Config) -> Page {
     ];
     let groups = vec![
         Group::new("Shadows", shadows),
+        Group::new("Glow", glow(config)),
         Group::new("Blur", blur),
         Group::new("Panels", panels),
     ];
@@ -400,6 +497,15 @@ fn keyboard(config: &Config) -> Page {
             "",
         )
         .help("They also work while the screen is locked. Media keys always do."),
+        Field::toggle(
+            "keyboard.programs-take-shortcuts",
+            "Programs may take all shortcuts",
+            own.programs_take_shortcuts,
+            usual.programs_take_shortcuts,
+        )
+        .help("Remote desktops and virtual machines ask for this while they have the focus. A shortcut on the Shortcuts page takes them back."),
+        Field::text("keyboard.bell", "Command for the bell", &own.bell, "")
+            .help("Runs when a program rings the bell, such as canberra-gtk-play -i bell."),
     ];
     Page::new("Keyboard", vec![Group::new("", fields)])
 }
@@ -435,6 +541,19 @@ fn pointer(config: &Config) -> Page {
             usual.natural_scroll,
         ),
         Field::toggle("pointer.tap", "Tap a touchpad to click", own.tap, usual.tap),
+        Field::toggle(
+            "pointer.left-handed",
+            "Left-handed buttons",
+            own.left_handed,
+            usual.left_handed,
+        ),
+        number(
+            "pointer.swipe-fingers",
+            "Fingers that change the workspace",
+            (own.swipe_fingers, usual.swipe_fingers),
+            range(FINGERS, 1),
+        )
+        .help("Swipe left or right on a touchpad with this many fingers. 0 leaves swipes to the programs."),
     ];
     Page::new("Mouse", vec![Group::new("", fields)])
 }
@@ -459,7 +578,7 @@ fn startup(config: &Config) -> Page {
     listed("Startup", groups)
 }
 
-fn rules(config: &Config) -> Page {
+fn apps(config: &Config) -> Page {
     let new = vec![
         Field::text(RULES.name, "App", "", "")
             .help("The class that zwmctl clients shows, such as discord."),
@@ -514,24 +633,36 @@ fn picker(config: &Config) -> Page {
     Page::new("Colour picker", vec![Group::new("", fields)])
 }
 
-fn pages(config: &Config, screens: &[Screen], is_tried: bool) -> Vec<Page> {
-    let displays = config.displays.page(screens, is_tried);
+fn pages(config: &Config, shared: &Shared, registered: &Registered) -> Vec<Page> {
+    let screens = shared.screens();
+    let displays = config.displays.page(&screens, shared.is_tried());
+    let pads = shared.pads();
+    let pads = pads.iter().map(|pad| pad.fields(&config.pads)).collect();
+    let placed = devices::page(&shared.devices(), &config.devices, &screens, pads);
     let others = [
-        shortcuts(config),
+        shortcuts(config, registered),
         windows(config),
         effects(config),
         animations(config),
         keyboard(config),
         pointer(config),
+    ];
+    let last = [
         startup(config),
-        rules(config),
+        apps(config),
+        rules::page(&config.window),
         picker(config),
     ];
-    displays.into_iter().chain(others).collect()
+    let first = displays.into_iter().chain(others);
+    first.chain(placed).chain(last).collect()
 }
 
-pub fn values(config: &Config, screens: &[Screen]) -> impl Iterator<Item = Value> {
-    pages(config, screens, false)
+pub fn values(
+    config: &Config,
+    shared: &Shared,
+    registered: &Registered,
+) -> impl Iterator<Item = Value> {
+    pages(config, shared, registered)
         .into_iter()
         .flat_map(|page| page.groups)
         .flat_map(|group| group.fields)
@@ -550,6 +681,9 @@ fn written(value: &Value) -> Option<toml_edit::Value> {
 }
 
 fn listed_value(id: &str, text: &str) -> Result<toml_edit::Value, String> {
+    if id.starts_with(rules::TABLE) {
+        return rules::value_of(id, text);
+    }
     if !id.starts_with(RULES.table) {
         return Ok(text.into());
     }
@@ -565,10 +699,11 @@ fn is_same(one: &Value, other: &Value) -> bool {
 }
 
 impl Settings {
-    pub fn new(file: &Path, displays: Shared) -> Self {
+    pub fn new(file: &Path, displays: Shared, registered: Registered) -> Self {
         Self {
             file: file.to_owned(),
             displays,
+            registered,
             undone_after: UNDONE_AFTER,
             sender: None,
         }
@@ -615,7 +750,7 @@ impl Provider for Settings {
         Description {
             protocol: PROTOCOL,
             problem,
-            pages: pages(&config, &self.displays.screens(), self.displays.is_tried()),
+            pages: pages(&config, &self.displays, &self.registered),
         }
     }
 
@@ -643,6 +778,16 @@ impl Provider for Settings {
                 added.push((id, Some(value)));
             }
         }
+        for (id, name) in [(rules::NEW_APP, "app"), (rules::NEW_TITLE, "title")] {
+            let value = new(id);
+            if !value.is_empty() {
+                let index = self.load()?.window.len();
+                added.push((
+                    format!("{}{index}.{name}", rules::TABLE),
+                    Some(value.into()),
+                ));
+            }
+        }
         for (id, value) in &wanted {
             if let Some(text) = value.as_str().filter(|text| !text.is_empty())
                 && is_listed(id)
@@ -663,7 +808,8 @@ impl Provider for Settings {
                     None => written(value),
                 }
             };
-            (id.clone(), value.filter(|_| !is_usual))
+            let is_kept = id.starts_with(registered::TABLE);
+            (id.clone(), value.filter(|_| is_kept || !is_usual))
         });
         let (risky, mut changes): (Vec<Change>, Vec<Change>) =
             changes.partition(|(id, _)| displays::is_risky(id));
@@ -699,7 +845,15 @@ impl Provider for Settings {
                 }
             }
             displays::UNDO => {}
-            _ => return Err(format!("{id} is not known")),
+            _ => {
+                let rule = rules::removed(id).filter(|_| self.describe().field(id).is_some());
+                let rule = rule.ok_or_else(|| format!("{id} is not known"))?;
+                let before = config::written(&self.file).map_err(text)?;
+                let after = config::changed(&before, &[(rule.to_owned(), None)])?;
+                config::save(&self.file, &after).map_err(text)?;
+                self.send(Message::Reload);
+                return Ok(());
+            }
         }
         self.displays.end();
         self.send(Message::Reload);
@@ -711,18 +865,22 @@ impl Provider for Settings {
     }
 }
 
-async fn stay(settings: Settings) -> zbus::Result<()> {
+async fn stay(settings: Settings, portal: Portal) -> zbus::Result<()> {
     let bus = Connection::session().await?;
+    let is_offered = portal::offer(portal, &bus).await;
     serve(&bus, NAME, settings).await?;
+    if let Err(error) = is_offered {
+        eprintln!("zestwm: programs cannot register global shortcuts: {error}");
+    }
     std::future::pending().await
 }
 
-fn serve_settings(settings: Settings) -> Result<(), String> {
+fn serve_settings(settings: Settings, portal: Portal) -> Result<(), String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(text)?
-        .block_on(stay(settings))
+        .block_on(stay(settings, portal))
         .map_err(text)
 }
 
@@ -737,17 +895,25 @@ impl State {
         self.handle
             .insert_source(messages, |event, (), state| match event {
                 Event::Msg(Message::Reload) => state.reload(),
+                Event::Msg(Message::Registered) => state.tell_settings(),
+                Event::Msg(Message::Show) => state.spawn(&[SETTINGS, "zestwm"]),
                 Event::Msg(Message::Tell(tell)) => state.tell = Some(tell),
                 Event::Closed => {}
             })
             .map_err(text)?;
+        let registered = self.registered.clone();
+        let portal = Portal {
+            registered: registered.clone(),
+            file: file.clone(),
+            sender: sender.clone(),
+        };
         let settings = Settings {
             sender: Some(sender),
-            ..Settings::new(&file, self.displays.clone())
+            ..Settings::new(&file, self.displays.clone(), registered)
         };
         self.read_settings(file);
         std::thread::spawn(move || {
-            if let Err(error) = serve_settings(settings) {
+            if let Err(error) = serve_settings(settings, portal) {
                 eprintln!("zestwm: no connection to the settings app: {error}");
             }
         });
@@ -758,7 +924,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::displays::Shape;
+    use crate::displays::{Screen, Shape};
     use std::fs;
 
     struct Folder(PathBuf);
@@ -770,7 +936,8 @@ mod tests {
         }
 
         fn settings(&self) -> Settings {
-            Settings::new(&self.0.join("zestwm/config.toml"), Shared::default())
+            let file = self.0.join("zestwm/config.toml");
+            Settings::new(&file, Shared::default(), Registered::default())
         }
     }
 
@@ -824,6 +991,33 @@ mod tests {
     }
 
     #[test]
+    fn shortcuts_that_programs_asked_for_are_listed_and_changed() {
+        let folder = Folder::new("asked");
+        let mut settings = folder.settings();
+        let registered = settings.registered.clone();
+        registered.open("/session", "org.example.Talk");
+        let asked = registered::Asked {
+            id: "mute".into(),
+            label: "Mute the microphone".into(),
+            suggested: "LOGO+m".into(),
+        };
+        registered.bind("/session", vec![asked]);
+        let id = "app-shortcuts.org.example.Talk:mute";
+        let field = settings.describe().field(id).unwrap().clone();
+        assert_eq!(field.label, "Mute the microphone");
+        assert_eq!(field.value, json!(""));
+        assert_eq!(field.help.as_deref(), Some("Suggested: Super+m"));
+        apply(&mut settings, json!({ id: "Ctrl+Alt+M" })).unwrap();
+        assert_eq!(value(&mut settings, id), json!("Ctrl+Alt+M"));
+        registered.close("/session");
+        let field = settings.describe().field(id).unwrap().clone();
+        assert_eq!(field.help.as_deref(), Some("The program is not running."));
+        apply(&mut settings, json!({ id: "" })).unwrap();
+        assert!(settings.describe().field(id).is_none());
+        assert_eq!(settings.describe().mistakes(), Vec::<String>::new());
+    }
+
+    #[test]
     fn apps_and_variables_are_added_and_removed() {
         let folder = Folder::new("rules");
         let mut settings = folder.settings();
@@ -853,6 +1047,89 @@ mod tests {
         assert_eq!(file(&settings).trim(), "");
     }
 
+    #[test]
+    fn rules_for_windows_are_added_changed_and_removed() {
+        let folder = Folder::new("windows");
+        let mut settings = folder.settings();
+        apply(&mut settings, json!({"new.window-app": "mpv"})).unwrap();
+        let new = json!({"new.window-title": "*Picture*", "new.window-app": "firefox"});
+        apply(&mut settings, new).unwrap();
+        let changes = json!({
+            "window.0.float": "true", "window.0.size": "960x540", "window.0.place": "-20, -20",
+            "window.1.workspace": "3", "window.1.focus": "false", "window.1.opacity": "80",
+        });
+        apply(&mut settings, changes).unwrap();
+        let config = Config::read(&file(&settings)).unwrap();
+        let [mpv, firefox] = &config.window[..] else {
+            panic!("{:?}", config.window);
+        };
+        assert_eq!((mpv.app.as_str(), mpv.float), ("mpv", Some(true)));
+        assert_eq!((mpv.size, mpv.place), (Some((960, 540)), Some((-20, -20))));
+        assert_eq!(firefox.title, "*Picture*");
+        assert_eq!((firefox.workspace, firefox.opacity), (Some(3), Some(80)));
+        assert_eq!(firefox.focus, Some(false));
+        assert_eq!(value(&mut settings, "window.0.size"), json!("960x540"));
+        assert_eq!(value(&mut settings, "window.0.place"), json!("-20, -20"));
+        assert_eq!(settings.describe().mistakes(), Vec::<String>::new());
+        let before = file(&settings);
+        for wrong in [
+            json!({"window.0.size": "wide"}),
+            json!({"window.0.workspace": "0"}),
+            json!({"window.0.opacity": "5"}),
+            json!({"window.0.app": ""}),
+            json!({"window.7.app": "mpv"}),
+        ] {
+            assert!(apply(&mut settings, wrong.clone()).is_err(), "{wrong}");
+        }
+        assert_eq!(file(&settings), before);
+        apply(&mut settings, json!({"window.0.float": ""})).unwrap();
+        settings.run("window.0.remove").unwrap();
+        assert!(settings.run("window.5.remove").is_err());
+        let config = Config::read(&file(&settings)).unwrap();
+        assert_eq!(config.window.len(), 1);
+        assert_eq!(config.window[0].app, "firefox");
+        settings.run("window.0.remove").unwrap();
+        assert_eq!(file(&settings).trim(), "");
+    }
+
+    #[test]
+    fn rules_in_another_form_are_not_touched() {
+        let folder = Folder::new("inline");
+        let mut settings = folder.settings();
+        let own = "window = [{ app = \"mpv\", float = true }]\n";
+        config::save(&settings.file, own).unwrap();
+        assert!(apply(&mut settings, json!({"window.0.float": "false"})).is_err());
+        assert_eq!(file(&settings), own);
+    }
+
+    #[test]
+    fn the_buttons_of_a_tablet_get_keys() {
+        let folder = Folder::new("pads");
+        let mut settings = folder.settings();
+        let group = crate::pads::Group {
+            buttons: vec![0, 1],
+            rings: vec![0],
+            modes: 1,
+            ..crate::pads::Group::default()
+        };
+        settings.displays.set_pads(vec![crate::pads::Layout {
+            name: "Tablet 2.0 Pad".into(),
+            path: None,
+            buttons: 2,
+            groups: vec![group],
+        }]);
+        let id = "pads.Tablet 2.0 Pad:button-2";
+        assert_eq!(value(&mut settings, id), json!(""));
+        apply(&mut settings, json!({ id: "Ctrl+Shift+Z" })).unwrap();
+        assert_eq!(value(&mut settings, id), json!("Ctrl+Shift+Z"));
+        assert!(apply(&mut settings, json!({ id: "Ctrl+Nokey" })).is_err());
+        let turned = "pads.Tablet 2.0 Pad:ring-1-left";
+        apply(&mut settings, json!({ turned: "minus", id: "" })).unwrap();
+        let config = Config::read(&file(&settings)).unwrap();
+        assert_eq!(config.pads.len(), 1);
+        assert_eq!(settings.describe().mistakes(), Vec::<String>::new());
+    }
+
     fn screen(name: &str, can_vrr: bool) -> Screen {
         let mode = |width, height, refresh, is_preferred| Shape {
             width,
@@ -869,6 +1146,7 @@ mod tests {
                 mode(1920, 1080, 60_000, false),
             ],
             can_vrr,
+            can_tear: can_vrr,
             ..Screen::default()
         }
     }
@@ -907,6 +1185,7 @@ mod tests {
             "Mouse",
             "Startup",
             "Apps",
+            "Window rules",
             "Colour picker",
         ];
         assert_eq!(titles(&mut settings), usual);

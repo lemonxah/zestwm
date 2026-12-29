@@ -96,6 +96,12 @@ impl Mix for [f32; 4] {
     }
 }
 
+impl Mix for [[f32; 4]; 3] {
+    fn mix(self, to: Self, part: f64) -> Self {
+        std::array::from_fn(|at| self[at].mix(to[at], part))
+    }
+}
+
 impl Mix for Rectangle<f64, Logical> {
     fn mix(self, to: Self, part: f64) -> Self {
         let length = |from: f64, to: f64| from.mix(to, part).max(1.0);

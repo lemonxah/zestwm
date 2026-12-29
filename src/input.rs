@@ -1,24 +1,30 @@
-use crate::binds::{Action, Keys, Shortcut, is_main_held};
-use crate::monitors::{around, keep_inside};
+use crate::binds::{Action, Keys, LEFT_BUTTON, MEDIA_KEYS, Shortcut, is_main_held};
+use crate::devices::Reach;
+use crate::monitors::keep_inside;
+use crate::pads::Slide;
 use crate::picker::Wish;
 use crate::state::{State, root};
 use crate::windows::Edges;
 use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-    InputTime, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-    PointerMotionEvent,
+    Axis, AxisSource, ButtonState, Device, Event, GestureBeginEvent, GestureEndEvent,
+    GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, InputTime,
+    KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+    TabletPadButtonEvent, TabletPadEvent, TabletPadRingEvent, TabletPadRingSource,
+    TabletPadStripEvent, TabletPadStripSource, TouchEvent,
 };
 use smithay::backend::session::Session;
 use smithay::desktop::{LayerSurface, Window};
-use smithay::input::keyboard::{FilterResult, Keycode, Keysym, keysyms};
+use smithay::input::keyboard::{
+    FilterResult, KeyboardSource, Keycode, Keysym, KeysymHandle, ModifiersState, keysyms,
+};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
+use smithay::input::tablet::TabletSeatTrait;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::Resource;
-use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, SERIAL_COUNTER, Serial};
 use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
 use smithay::wayland::seat::WaylandFocus;
 use std::ffi::OsString;
-use std::ops::RangeInclusive;
 use std::time::Duration;
 
 enum Wanted {
@@ -26,15 +32,15 @@ enum Wanted {
     Repeated(Shortcut),
     OnLens(Keysym, bool),
     Console(u32),
+    Registered(String),
+    Over(String),
 }
 
 const TERMINAL: &str = "zestterm";
-const LEFT_BUTTON: u32 = 0x110;
 const RIGHT_BUTTON: u32 = 0x111;
 const WHEEL_STEP: f64 = 15.0;
 const V120: f64 = 120.0;
 const CONSOLES: u32 = 12;
-const MEDIA_KEYS: RangeInclusive<u32> = 0x1008_ff01..=0x1008_ffff;
 
 impl State {
     pub fn handle_input<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -44,10 +50,8 @@ impl State {
                 self.key(event.key_code(), event.state(), event.time());
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let areas = self.areas();
-                let whole = around(&areas);
-                let at = event.position_transformed(whole.size) + whole.loc.to_f64();
-                self.point(keep_inside(&areas, at), event.time());
+                let at = self.place_of(&event, &event.device().name(), Reach::Whole);
+                self.point(keep_inside(&self.areas(), at), event.time());
             }
             InputEvent::PointerMotion { event } => {
                 self.push(event.delta(), event.delta_unaccel(), event.time());
@@ -56,18 +60,107 @@ impl State {
                 self.press(event.button_code(), event.state(), event.time());
             }
             InputEvent::PointerAxis { event } => self.scroll::<I>(&event),
+            InputEvent::TabletToolProximity { event } => self.pen_is_near::<I>(&event),
+            InputEvent::TabletToolAxis { event } => self.pen_is_moved::<I>(&event),
+            InputEvent::TabletToolTip { event } => self.pen_is_down::<I>(&event),
+            InputEvent::TabletToolButton { event } => self.pen_is_pressed::<I>(&event),
+            InputEvent::TabletPadButton { event } => {
+                let (button, state) = (event.button(), event.button_state());
+                self.pad_presses(
+                    &event.device().id(),
+                    button,
+                    state,
+                    event.mode(),
+                    event.time(),
+                );
+            }
+            InputEvent::TabletPadRing { event } => {
+                let is_finger = event.source() == TabletPadRingSource::Finger;
+                self.pad_slides(
+                    &event.device().id(),
+                    Slide::Ring(event.number()),
+                    event.position(),
+                    is_finger,
+                    event.mode(),
+                    event.time(),
+                );
+            }
+            InputEvent::TabletPadStrip { event } => {
+                let is_finger = event.source() == TabletPadStripSource::Finger;
+                self.pad_slides(
+                    &event.device().id(),
+                    Slide::Strip(event.number()),
+                    event.position(),
+                    is_finger,
+                    event.mode(),
+                    event.time(),
+                );
+            }
+            InputEvent::TouchDown { event } => {
+                let at = self.place_of(&event, &event.device().name(), Reach::Main);
+                self.finger_lands(event.slot(), at, event.time());
+            }
+            InputEvent::TouchMotion { event } => {
+                let at = self.place_of(&event, &event.device().name(), Reach::Main);
+                self.finger_moves(event.slot(), at, event.time());
+            }
+            InputEvent::TouchUp { event } => self.finger_leaves(event.slot(), event.time()),
+            InputEvent::TouchFrame { .. } => self.fingers_are_told(),
+            InputEvent::TouchCancel { event } => self.lift_all(event.time()),
+            event => self.handle_gesture(event),
+        }
+    }
+
+    fn handle_gesture<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        match event {
+            InputEvent::GestureSwipeBegin { event } => {
+                self.swipe_begins(event.fingers(), event.time());
+            }
+            InputEvent::GestureSwipeUpdate { event } => {
+                self.swipe_moves(event.delta(), event.time());
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                self.swipe_ends(event.cancelled(), event.time());
+            }
+            InputEvent::GesturePinchBegin { event } => {
+                self.pinch_begins(event.fingers(), event.time());
+            }
+            InputEvent::GesturePinchUpdate { event } => {
+                self.pinch_moves(event.delta(), event.scale(), event.rotation(), event.time());
+            }
+            InputEvent::GesturePinchEnd { event } => {
+                self.pinch_ends(event.cancelled(), event.time());
+            }
+            InputEvent::GestureHoldBegin { event } => {
+                self.hold_begins(event.fingers(), event.time());
+            }
+            InputEvent::GestureHoldEnd { event } => {
+                self.hold_ends(event.cancelled(), event.time());
+            }
             _ => {}
         }
     }
 
     pub fn key(&mut self, code: Keycode, state: KeyState, time: InputTime) {
+        self.type_with_own_keys();
+        self.key_from(KeyboardSource::MAIN, code, state, time);
+    }
+
+    pub(crate) fn key_from(
+        &mut self,
+        source: KeyboardSource,
+        code: Keycode,
+        state: KeyState,
+        time: InputTime,
+    ) {
         let keyboard = self.keyboard.clone();
         let serial = SERIAL_COUNTER.next_serial();
         self.stop_repeating();
-        let wanted = keyboard.input(self, code, state, serial, time, |state_, held, key| {
+        let is_taken = self.are_shortcuts_taken();
+        let filter = |state_: &mut Self, held: &ModifiersState, key: KeysymHandle<'_>| {
             if state == KeyState::Released {
                 return if state_.swallowed.remove(&code) {
-                    FilterResult::Intercept(None)
+                    FilterResult::Intercept(state_.held_shortcuts.remove(&code).map(Wanted::Over))
                 } else {
                     FilterResult::Forward
                 };
@@ -96,16 +189,29 @@ impl State {
                 return FilterResult::Intercept(key.map(|key| Wanted::OnLens(key, held.shift)));
             }
             let shortcut = keys.as_ref().and_then(|keys| state_.shortcuts.get(keys));
+            let is_way_out = shortcut == Some(&Shortcut::Action(Action::Shortcuts));
+            if is_taken && !is_way_out && !is_media {
+                return FilterResult::Forward;
+            }
             let (Some(keys), Some(shortcut)) = (&keys, shortcut.cloned()) else {
                 return FilterResult::Forward;
             };
+            if let Shortcut::App(name) = shortcut {
+                if !state_.registered.has(&name) {
+                    return FilterResult::Forward;
+                }
+                state_.swallowed.insert(code);
+                state_.held_shortcuts.insert(code, name.clone());
+                return FilterResult::Intercept(Some(Wanted::Registered(name)));
+            }
             state_.swallowed.insert(code);
             FilterResult::Intercept(Some(if state_.repeated.contains(keys) {
                 Wanted::Repeated(shortcut)
             } else {
                 Wanted::Shortcut(shortcut)
             }))
-        });
+        };
+        let wanted = keyboard.input_from_source(source, self, code, state, serial, time, filter);
         match wanted.flatten() {
             Some(Wanted::Shortcut(shortcut)) => self.follow(&shortcut),
             Some(Wanted::Repeated(shortcut)) => {
@@ -114,6 +220,8 @@ impl State {
             }
             Some(Wanted::OnLens(key, is_far)) => self.key_on_lens(key, is_far),
             Some(Wanted::Console(number)) => self.show_console(number),
+            Some(Wanted::Registered(name)) => self.press_registered(&name, time),
+            Some(Wanted::Over(name)) => self.release_registered(&name, time),
             None => {}
         }
     }
@@ -124,6 +232,7 @@ impl State {
             Shortcut::Command(command) => {
                 self.spawn(&["sh", "-c", command]);
             }
+            Shortcut::App(name) => self.press_registered(name, InputTime::now()),
         }
     }
 
@@ -184,6 +293,15 @@ impl State {
                     self.move_to_space(&window, number);
                 }
             }
+            Action::Shortcuts => self.turn_inhibitor(),
+            Action::PutAside => {
+                if let Some(window) = self.focused().cloned() {
+                    self.put_aside(&window);
+                }
+            }
+            Action::TurnAside => self.turn_aside(),
+            Action::TurnTab => self.turn_tab(),
+            Action::NextTab => self.next_tab(),
             Action::PickColour => {
                 let wish = Wish {
                     format: self.config.picker.format,
@@ -248,7 +366,11 @@ impl State {
             serial: SERIAL_COUNTER.next_serial(),
             time: moved.time,
         };
+        self.show_pointer();
         self.redraw_pointer();
+        if self.carried.is_some() {
+            self.redraw = true;
+        }
         if self.drag.is_some() {
             self.pointer_at = to;
             pointer.motion(self, None, &event);
@@ -296,7 +418,7 @@ impl State {
         self.redraw_pointer();
     }
 
-    fn hover(&mut self, at: Point<f64, Logical>) {
+    pub(crate) fn hover(&mut self, at: Point<f64, Logical>) {
         let hovered = self.window_under(at).cloned();
         let has_changed = hovered != self.hovered;
         if hovered.is_some() && has_changed {
@@ -319,7 +441,7 @@ impl State {
 
     pub fn refresh_pointer(&mut self) {
         let pointer = self.pointer.clone();
-        if pointer.is_grabbed() || self.drag.is_some() {
+        if pointer.is_grabbed() || self.drag.is_some() || self.pens.draws {
             return;
         }
         let location = pointer.current_location();
@@ -367,67 +489,121 @@ impl State {
         });
     }
 
+    pub(crate) fn is_pressed_with(&self, serial: Serial) -> bool {
+        let mut pens = self.seat.tablet_seat().get_tools().into_values();
+        let touch = self.fingers.touch();
+        self.pointer.has_grab(serial)
+            || touch.is_some_and(|touch| touch.has_grab(serial))
+            || pens.any(|pen| pen.has_grab(serial))
+    }
+
     pub fn drag_by_program(&mut self, window: &Window, button: u32, edges: Option<Edges>) {
+        let (serial, now) = (SERIAL_COUNTER.next_serial(), InputTime::now());
+        let touch = self.fingers.touch();
+        if let Some(start) = touch.and_then(|touch| touch.grab_start_data()) {
+            self.drag_by_finger(start.slot, now);
+        }
         if self.start_drag(window, button, edges) {
             let pointer = self.pointer.clone();
-            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
+            pointer.unset_grab(self, serial, now);
+            for pen in self.seat.tablet_seat().get_tools().into_values() {
+                if pen.is_grabbed() {
+                    pen.unset_grab(self, serial, now);
+                }
+            }
         }
+    }
+
+    pub(crate) fn close_menus_beside(&mut self, at: Point<f64, Logical>) {
+        if !self.keyboard.is_grabbed() {
+            return;
+        }
+        let under = self.surface_under(at).map(|(surface, _)| surface.id());
+        let owner = self.keyboard.current_focus();
+        let is_own = owner
+            .zip(under)
+            .is_some_and(|(owner, under)| owner.same_client_as(&under));
+        if !is_own {
+            self.close_menus(None);
+        }
+    }
+
+    pub(crate) fn choose_at(&mut self, at: Point<f64, Logical>) -> Option<Window> {
+        let window = self.window_under(at).cloned();
+        if window.is_some() && (window.as_ref() != self.focused() || self.panel.is_some()) {
+            self.focus(window.clone());
+        }
+        let panel = self
+            .surface_under(at)
+            .and_then(|(surface, _)| self.panel_of(&root(&surface)))
+            .map(|(panel, _)| panel)
+            .filter(LayerSurface::can_receive_keyboard_focus);
+        if panel.is_some() {
+            self.panel = panel;
+            self.give_keys();
+        }
+        window
+    }
+
+    pub(crate) fn handles_press(
+        &mut self,
+        button: u32,
+        state: ButtonState,
+        at: Point<f64, Logical>,
+    ) -> bool {
+        if state == ButtonState::Released {
+            if let Some(drag) = self.drag.take_if(|drag| drag.button == button) {
+                self.drop_window(&drag);
+                self.show_grip(None);
+                self.is_pointer_stale = true;
+            }
+            return self.swallowed_buttons.remove(&button);
+        }
+        if self.picker.is_some() {
+            self.swallowed_buttons.insert(button);
+            self.press_on_lens(button);
+            return true;
+        }
+        if self.pointer.is_grabbed() {
+            return false;
+        }
+        if button == LEFT_BUTTON
+            && let Some(window) = self.tab_under(at)
+        {
+            self.show(&window);
+            self.swallowed_buttons.insert(button);
+            return true;
+        }
+        if button == LEFT_BUTTON
+            && let Some((window, edges)) = self.border_under(at)
+            && self.start_drag(&window, button, Some(edges))
+        {
+            self.swallowed_buttons.insert(button);
+            return true;
+        }
+        let window = self.choose_at(at);
+        let edges = match button {
+            LEFT_BUTTON => Some(None),
+            RIGHT_BUTTON => window
+                .as_ref()
+                .map(|window| Some(self.nearest_edges(window, at))),
+            _ => None,
+        };
+        if is_main_held(&self.keyboard.modifier_state(), self.nested.is_some())
+            && !self.is_locked()
+            && let (Some(window), Some(edges)) = (window, edges)
+            && self.start_drag(&window, button, edges)
+        {
+            self.swallowed_buttons.insert(button);
+            return true;
+        }
+        false
     }
 
     pub fn press(&mut self, button: u32, state: ButtonState, time: InputTime) {
         let pointer = self.pointer.clone();
-        if state == ButtonState::Released
-            && let Some(drag) = self.drag.take_if(|drag| drag.button == button)
-        {
-            self.drop_window(&drag);
-            self.show_grip(None);
-            self.is_pointer_stale = true;
-        }
-        if state == ButtonState::Released && self.swallowed_buttons.remove(&button) {
+        if self.handles_press(button, state, pointer.current_location()) {
             return;
-        }
-        if state == ButtonState::Pressed && self.picker.is_some() {
-            self.swallowed_buttons.insert(button);
-            self.press_on_lens(button);
-            return;
-        }
-        if state == ButtonState::Pressed && !pointer.is_grabbed() {
-            let at = pointer.current_location();
-            if button == LEFT_BUTTON
-                && let Some((window, edges)) = self.border_under(at)
-                && self.start_drag(&window, button, Some(edges))
-            {
-                self.swallowed_buttons.insert(button);
-                return;
-            }
-            let window = self.window_under(at).cloned();
-            if window.is_some() && (window.as_ref() != self.focused() || self.panel.is_some()) {
-                self.focus(window.clone());
-            }
-            let panel = self
-                .surface_under(at)
-                .and_then(|(surface, _)| self.panel_of(&root(&surface)))
-                .map(|(panel, _)| panel)
-                .filter(LayerSurface::can_receive_keyboard_focus);
-            if panel.is_some() {
-                self.panel = panel;
-                self.give_keys();
-            }
-            let edges = match button {
-                LEFT_BUTTON => Some(None),
-                RIGHT_BUTTON => window
-                    .as_ref()
-                    .map(|window| Some(self.nearest_edges(window, at))),
-                _ => None,
-            };
-            if is_main_held(&self.keyboard.modifier_state(), self.nested.is_some())
-                && !self.is_locked()
-                && let (Some(window), Some(edges)) = (window, edges)
-                && self.start_drag(&window, button, edges)
-            {
-                self.swallowed_buttons.insert(button);
-                return;
-            }
         }
         let event = ButtonEvent {
             button,

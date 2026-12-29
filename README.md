@@ -62,10 +62,18 @@ just run
 - Tiled: a new window splits the longer side of the window with focus. Drag the border between two windows to change their sizes
 - Floating: dialogs and windows with a fixed size float by themselves
 - Fullscreen: one window at a time. It goes back to its place afterwards. Windows of other programs open behind it, windows of the same program in front of it
+- Tabs: Super+T puts the window with focus into the place of the window before, or takes it out again. Marks above the window show the tabs. Super+Grave or a click on a mark changes the tab. Marks need a `gap` or `outer-gap` above the window, otherwise they are drawn over its edge
+- Aside: Super+Shift+Minus hides the window with focus. Super+Minus shows it, floating on the current workspace, and hides it again. With several windows aside, it shows the one that has waited longest
+
+Taskbars with `wlr-foreign-toplevel-management` list, focus, close and minimise windows. To minimise is to put aside. A maximise request is ignored.
 
 ## Workspaces and screens
 
 Each screen shows one workspace. A workspace belongs to the screen that has it in `workspaces`, or else to the screen on which it was opened first. If a screen is disconnected, its workspaces go to another screen, and come back with it.
+
+Taskbars with `ext-workspace` list workspaces and change them. `wlr-randr`, `kanshi` and other programs with `wlr-output-management` change mode, scale, rotation, place and variable refresh rate of the screens. Such a change lasts until the settings are read again. Free places become rows of screens, as in `arrangement`. Mirrored screens and modes that the screen does not list are refused.
+
+Several graphics cards can have screens. One card draws all of them. If more than one card with a screen can draw, it is the one the system started with. Another card is used from the moment a screen is connected to it, and can be added and removed while the session runs. If the first card is removed, the session ends.
 
 Bars, launchers, wallpapers and lock screens work through layer-shell and session-lock. If the lock screen crashes, the screens stay locked and black. Start a lock screen again from another console to unlock them.
 
@@ -85,11 +93,45 @@ While `zestwm` runs in a window, Alt takes the place of Super.
 | Super+Shift+arrow | Move the window in that direction |
 | Super+1 to 9 | Go to a workspace |
 | Super+Shift+1 to 9 | Move the window to a workspace |
+| Super+T | Put the window into a tab with the one before, or take it out |
+| Super+Grave | Go to the next tab |
+| Super+Shift+Minus | Put the window aside |
+| Super+Minus | Show or hide the window that was put aside |
+| Super+Escape | Take the shortcuts back from a program, or give them to it |
 | Alt+Tab | Go to the next window |
 | Super+Tab | Go to the window before |
 | Super+J | Put two windows beside or below each other |
 | Super+left button | Move a window. A tiled window follows the pointer and changes places with the one it is dropped on. Dropped elsewhere on the same screen, it goes back to its tile |
 | Super+right button | Resize a window |
+
+The actions from Super+T to Super+Minus give way: if one of these keys has a command in `[commands]`, the command is used.
+
+### Shortcuts of programs
+
+There are two ways in which a program gets keys while another window has the focus, or all keys while its own window has it.
+
+**Global shortcuts.** A program asks for them through the portal `org.freedesktop.portal.GlobalShortcuts`, for example for push to talk. `zestwm` is the backend of this portal. It needs `xdg-desktop-portal`.
+
+- A program does not get keys by itself. The first time it asks, a notification shows the keys it suggests. "Allow" uses them, "Choose keys" opens the settings app, and "Refuse" gives none. Suggested keys that are in use already are left out. If nothing is left to suggest, there is no notification, and the keys are set in the settings app
+- The Shortcuts page in the settings app of zestshell lists the shortcuts of each program under its name. There the keys can be set, changed and turned off
+- In the file they are in `[app-shortcuts]`, as `"program:shortcut" = "Ctrl+Alt+M"`
+- `zwmctl app-shortcuts` lists them
+- The program is told when the keys are pressed and when they are released
+- Programs that do not use this portal, and X11 programs that grab keys, get no keys while another window has the focus
+
+**All shortcuts.** A virtual machine or a remote desktop can ask for all keys while its window has the focus (`keyboard-shortcuts-inhibit`, and grabs of X11 programs). Super+Escape takes the shortcuts back, and gives them to the program again. `programs-take-shortcuts = false` in `[keyboard]` refuses this to all programs.
+
+## Pens, touch and gestures
+
+- Pen tablets work with pressure, tilt, eraser and buttons in programs with `tablet-v2`. In other programs the pen moves the pointer
+- Buttons, rings, strips and dials on the tablet itself go to the window with focus, if its program knows them (`tablet-v2`). Many drawing programs do not, so each of them can send keys instead: `[pads]` in the settings, or the page Pens and touch of the settings app. A button holds its keys until it is let go. A ring sends them every 15 degrees, a strip every twentieth of its length, a dial at every click. Dials need libinput 1.26 and a build with `--features dials`, which `just build` turns on if it can. The packages for Debian 12 and Ubuntu 24.04 and the archive do not have them
+- Touch screens work in programs with touch. A finger does not move the pointer
+- A pen tablet or a touch screen covers the main screen. `[devices]` in the settings, or the page Pens and touch of the settings app, chooses another screen or all of them. `zwmctl dispatch map-device NAME SCREEN` does so until the device is removed or the session ends
+- Swipe with three fingers to the left or right on a touchpad: go to the next workspace or the one before. `swipe-fingers` in `[pointer]` is the number of fingers, and 0 turns it off. Other gestures go to the program
+
+## Input methods
+
+Input methods with `input-method-v2`, such as Fcitx 5, write into programs with `text-input-v3`. Virtual keyboards such as `wtype` and `wvkbd` use `virtual-keyboard-v1`, and remote control programs `wlr-virtual-pointer`. Programs in a sandbox that use `security-context`, such as those of Flatpak, do not get these protocols, nor the ones for screenshots, taskbars, screens and lock screens.
 
 ## Colour picker
 
@@ -133,12 +175,25 @@ focus-follows-mouse = true
 resize-on-border = true
 over-fullscreen = "steam_app_220"
 
+[gradient]
+enabled = false
+middle = "#a8cbe2"
+end = "#a4caf5"
+angle = 45
+
 [shadow]
 enabled = true
 range = 18
 falloff = 3
 opacity = 73
 colour = "#000000"
+
+[glow]
+enabled = false
+range = 7
+falloff = 3
+opacity = 13
+colour = "#00d9fb"
 
 [blur]
 windows = true
@@ -168,6 +223,8 @@ repeat-delay = 600
 repeat-rate = 25
 repeated-shortcuts = "Super+F11, Super+F12"
 locked-shortcuts = "Super+F10"
+programs-take-shortcuts = true
+bell = ""
 
 [pointer]
 hardware-cursor = false
@@ -175,6 +232,7 @@ speed = 0
 acceleration = true
 natural-scroll = false
 tap = true
+swipe-fingers = 3
 
 [picker]
 format = "hex"
@@ -195,11 +253,30 @@ QT_QPA_PLATFORMTHEME = "xdgdesktopportal"
 
 [rules]
 discord = 7
+
+[app-shortcuts]
+"com.discordapp.Discord:mute" = "Ctrl+Alt+M"
+
+[devices]
+"Drawing Tablet Pen" = "DP-3"
+
+[pads]
+"Drawing Tablet Pad:button-1" = "Ctrl+Z"
+"Drawing Tablet Pad:button-2" = "space"
+"Drawing Tablet Pad:ring-1-right" = "plus"
+
+[[window]]
+app = "mpv"
+float = true
+size = [960, 540]
+place = [-20, -20]
 ```
 
 - The names for `[shortcuts]` are in `zwmctl options`. An empty text turns a shortcut off
 - `gap` is the space between windows, and `outer-gap` the space to the edges of the screen
 - Windows in fullscreen have no border, rounded corners, shadow or opacity
+- `[gradient]` colours the border of the window with focus from `active` over `middle` to `end`. `angle` is in degrees
+- `[glow]` draws light around the window with focus
 - `over-fullscreen` has the apps whose new windows open above their own fullscreen window, on its screen and floating, with commas between them. The names are the same as in `[rules]`. It is empty by default: new windows open on the screen with the pointer, and behind a fullscreen window if there is one. If the program asks for the focus for its new window, as Firefox does, the other window leaves fullscreen. Dialogs always open above their window
 - `[blur]` works behind windows and panels that are not opaque. `vibrancy` makes the blurred colours stronger, and `noise` hides steps between them. Both are in percent
 - `curve` is `smooth`, `gentle`, `overshoot` or `linear`. `windows` is `grow`, `fade` or `none`, for windows that open and close. `workspaces` is `slide`, `slide-vertical`, `fade` or `none`
@@ -207,9 +284,29 @@ discord = 7
 - `repeated-shortcuts` repeat while the keys are held. `locked-shortcuts` also work while the screen is locked, as do media keys
 - `speed` is between -100 and 100
 - `hardware-cursor` lets the graphics card draw the pointer
+- `bell` is a command that runs when a program rings the bell
+- `[devices]` has the screen that a pen tablet or a touch screen covers: the name of a screen, `main` or `all`. The names of the devices are in `zwmctl devices`
+- `[pads]` has keys for the parts of a pen tablet: `NAME:button-1`, `NAME:ring-1-left` and `-right`, `NAME:strip-1-up` and `-down`, `NAME:dial-1-left` and `-right`
 - `[startup]` has the programs that start with the session, each with a name
 - `[environment]` has variables for the programs that `zestwm` starts and for services of the user
 - `[rules]` has the workspace for new windows of an app. The name is the class in `zwmctl clients`, in upper or lower case. A window that opens on another workspace does not take the focus
+
+### Rules for windows
+
+Each `[[window]]` is a rule for new windows. If several rules fit, a later one replaces the values of the earlier ones. The settings app has them on the page Window rules, where rules are added, changed and removed. It needs the form `[[window]]` in the file.
+
+| Key | Value |
+| --- | --- |
+| `app`, `title` | Which windows. `*` stands for any text, upper and lower case are the same. One of them is needed |
+| `workspace` | Number of the workspace. It replaces `[rules]` |
+| `float`, `fullscreen` | `true` or `false` |
+| `focus` | `false`: the window does not take the focus when it opens |
+| `aside` | `true`: the window opens aside |
+| `size` | Width and height. The window floats |
+| `place` | Distance from the left and the top of the screen. Negative numbers count from the right and the bottom. The window floats |
+| `opacity` | 10 to 100 percent |
+| `blur` | `false`: no blur behind the window |
+| `tearing` | `true` or `false`, whatever the program asks for. See `tearing` below |
 
 ### Displays
 
@@ -224,6 +321,8 @@ mode = "2560x1440@120"
 scale = 1.25
 rotation = 90
 vrr = "fullscreen"
+tearing = false
+profile = ""
 hdr = true
 sdr-brightness = 203
 sdr-saturation = 100
@@ -232,6 +331,8 @@ workspaces = [1, 2, 3]
 
 - In a window these settings are not used
 - `vrr` is `"off"`, `"fullscreen"` or `"always"`. It needs a screen with a variable refresh rate
+- `tearing` shows the pictures of a fullscreen program at once instead of with the next refresh, which shortens the delay. Parts of two pictures can be visible at the same time. The program has to ask for it with `tearing-control`, as games without vertical synchronisation do, or a `[[window]]` rule sets it. It needs a driver with asynchronous atomic page flips (`DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP`), otherwise the setting is not offered. It is not used while anything else is on the screen, such as the pointer or a notification, nor with HDR, a colour profile, a rotated screen, a picture of another size than the screen, or on a second graphics card. `zwmctl monitors` shows whether it is in use
+- `profile` is the path of an ICC file for the screen. Colours are changed from sRGB to the screen, with the calibration curves (`vcgt`) of the file. It needs an additional drawing step for each picture. While HDR is on it is not used. Screenshots do not have it. If the file cannot be used, the reason is in the log
 - `hdr` needs a screen with PQ and BT.2020 and a driver that can switch it. If the switch fails, the screen stays without HDR and the reason is in the log. `zwmctl monitors` shows whether HDR is on
 - `sdr-brightness` is the brightness of white in nits for programs without HDR, between 80 and 600. `sdr-saturation` is the strength of their colours in percent, between 50 and 200. Both are used while HDR is on
 - Programs with HDR in a tile or a floating window get softer highlights when they are brighter than the screen. A fullscreen window is not changed
@@ -243,6 +344,18 @@ workspaces = [1, 2, 3]
 
 The settings app of zestshell shows the same settings while `zestwm` runs. The packages install the file it needs for this, `share/zestshell/settings/zestwm.toml`.
 
+### Colour temperature and brightness
+
+Programs with `wlr-gamma-control` (`zwlr_gamma_control_manager_v1`, version 1), such as zestshell, `wlsunset` and `gammastep`, set the gamma ramps of a screen.
+
+- One program at a time has the ramps of a screen. A second one gets `failed`. When the program ends or gives them up, the usual colours return
+- The ramps stay when the mode changes, when the screens turn off and on, and after a switch to a text console. When the screen is disconnected or turned off in the settings, the program gets `failed`
+- The graphics card applies the ramps if its driver has `GAMMA_LUT`. If it has not, or refuses them, and in a window, without screens and while HDR is on, `zestwm` draws with them. This needs an additional drawing step for each picture, and a fullscreen program is not shown directly
+- The size of a ramp is the one of the graphics card, or 1024 where `zestwm` draws. The file has to be a regular file with 3 × size numbers of 16 bits, otherwise the program gets the error `invalid_gamma`
+- With HDR, the ramps change the colours before they are encoded for the screen. Parts that are brighter than white are changed as much as white is
+- Screenshots, screen sharing and the colour picker do not have the ramps
+- `zwmctl monitors` shows `gamma`: `hardware`, `drawn`, or nothing without ramps
+
 ## Screenshots and screen sharing
 
 `grim` and other programs with `ext-image-copy-capture` or `wlr-screencopy` take pictures. `zwmctl screenshot FILE` does so without another program. `wayvr` shows the screens through `wlr-screencopy` and does not ask which screen to share.
@@ -253,7 +366,7 @@ Screen sharing needs PipeWire, `xdg-desktop-portal`, `xdg-desktop-portal-wlr` an
 - `/etc/xdg/xdg-desktop-portal-wlr/zestwm` starts `zwmctl share` to choose what to share. It lists the screens and the visible windows in a dialog of zestshell. Escape refuses
 - If zestshell does not run, `zwmctl share` uses `slurp`: a click on a window shares the window, and a click beside the windows, or on the bar, shares the screen
 
-`xdg-desktop-portal-wlr` 0.8.4 loses its connection if a program pauses and continues a stream while nothing on the screen changes. Its development version has a fix.
+`xdg-desktop-portal-wlr` 0.8.4 loses its connection if a program pauses and continues a stream while nothing on the screen changes. Version 0.9.0 has a fix.
 
 ## Without screens
 
@@ -270,6 +383,8 @@ zwmctl -i wayland-2 input point 400 300
 zwmctl -i wayland-2 input click left
 zwmctl -i wayland-2 screenshot picture.png
 ```
+
+`zwmctl input` also plays a pen, fingers and gestures. `zwmctl --help` has the words. Give the session its own `XDG_RUNTIME_DIR` to keep it apart from the running one.
 
 It draws with the graphics card, or with the software driver of Mesa if there is none. The session does not start services of the user or the programs of `[startup]`.
 
@@ -288,6 +403,32 @@ zwmctl events
 `zwmctl --help` lists all commands. `keyword` changes a setting until the file is read again. `dispatch focus-mode` changes `focus-follows-mouse` and saves it in the file.
 
 The socket is `$XDG_RUNTIME_DIR/zestwm/<display>.sock`, and its path is in `ZESTWM_SOCKET` for programs in the session. A request is one line with a JSON list of words. The answer is one line, `{"ok": ...}` or `{"error": "..."}`. After `["events"]` there is one more line for each change.
+
+### Events
+
+| `event` | Other fields | When |
+|---|---|---|
+| `monitors` | `monitors`, `workspaces` | A screen or a workspace changes. `fullscreen` of a workspace is true while it has a fullscreen window |
+| `opened`, `closed` | `window` | A window opens or closes |
+| `changed` | `window`, `changes` | `changes` has the names of the fields that are different, such as `fullscreen` |
+| `capture-started`, `capture-stopped` | `capture` | A program starts or stops to record or share a screen or a window |
+| `reloaded` | `problem` | The settings file was read again |
+
+`monitors`, `workspaces`, `window` and `capture` have the fields of `zwmctl monitors`, `workspaces`, `clients` and `captures`. `clients` also has `recent` and `identifier`.
+
+```json
+{"event":"capture-started","capture":{"id":1,"monitor":"DP-3","window":null,"pid":4242}}
+```
+
+- `id` is the number of the capture. Each capture has another number
+- `monitor` is the name of the screen, or `window` the id of the window. The other one is `null`
+- `pid` is the process that gets the pictures. For a program that shares through a portal, it is the portal
+- One picture is not a capture. With `ext-image-copy-capture`, a capture starts when the program asks for the second picture and stops when its session ends. With `wlr-screencopy`, it starts with the second picture of a screen within 2 seconds and stops 2 to 3 seconds after the last one, or when the program ends
+- The events tell what changes after the connection. `zwmctl captures` shows the captures that run already
+
+### Idle
+
+`ext-idle-notify` tells programs when nobody uses the session. While a surface has an inhibitor of `idle-inhibit`, no timer runs. When the last inhibitor is gone, also because its program has ended, all timers start again from zero.
 
 ### Shutdown
 
@@ -323,11 +464,10 @@ If zestshell does not run, nothing is asked and the session goes on. `Super+M` s
 ## Limits
 
 - HDR is for Wayland programs with `color-management-v1`. X11 programs have none
-- Screenshots, screen sharing and the colour picker show HDR programs without HDR
-- No ICC profiles
-- While HDR is on, the graphics card does not draw the pointer
-- One graphics card
-- Pointers with an animated picture stand still, and there is no picture below the pointer while something is dragged
+- Screenshots, screen sharing and the colour picker show HDR programs without HDR, and no gamma ramps
+- While HDR or a colour profile is on, the graphics card does not draw the pointer
+- Programs that send colours of another space without `color-management-v1` are treated as sRGB
+- Dials of pen tablets do nothing. With several pen tablets, a program can be told the wrong one for the buttons
 - In a window of another session, the pointer cannot turn further than the edge of the window in games
 
 ## Tests
@@ -337,6 +477,8 @@ just check
 just test
 just test-vm
 ```
+
+`just test` includes `tests/headless`, which starts `zestwm --headless` as a program of its own, with its own folder for sockets and its own D-Bus, opens windows in it and compares the pictures. These tests run without a graphics card and do not touch the running session. The test of the global shortcuts needs `dbus-daemon`; without it, it is left out. One test fails if the idle session has more than 96 MB of memory of its own.
 
 `just test-vm` starts the session on the screens of virtual machines, and needs QEMU with KVM and ImageMagick. The first run downloads an image of Arch Linux to `target/vm`. `just test-vm console` runs one scenario.
 

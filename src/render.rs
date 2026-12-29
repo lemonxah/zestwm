@@ -2,12 +2,14 @@ use crate::blur::Amount;
 use crate::colour::lights_of;
 use crate::config::{Opening, colour};
 use crate::effects::{Effects, Haze, Inner, Light, Shade, Shaded, Shape, Shaped, Snapshot};
+use crate::extras::wants_blur;
 use crate::hdr::{Glow, Sheet};
 use crate::lens::Image;
-use crate::looks::{Ghost, Origin, Spot, Stance, grown, growth, is_see_through};
+use crate::looks::{Ghost, Origin, Ring, Spot, Stance, grown, growth, is_see_through};
 use crate::monitors::Monitor;
 use crate::picker::Drawn;
 use crate::state::State;
+use crate::tabs::marks_above;
 use crate::text;
 use crate::tree::Area;
 use crate::windows::{Mode, Pane, surface_of};
@@ -39,6 +41,7 @@ pub const BACKGROUND: [f32; 4] = [0.02, 0.063, 0.075, 1.0];
 const COVER: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const CLEAR: [f32; 4] = [0.0; 4];
 const HAZE_IN_WINDOWS: f32 = 0.06;
+const NOWHERE: f64 = 100_000.0;
 const HAZE_IN_PANELS: f32 = 0.2;
 
 smithay::backend::renderer::element::render_elements! {
@@ -307,18 +310,19 @@ impl Brush {
 struct Frame<'a> {
     place: Spot,
     thickness: f64,
-    colour: [f32; 4],
+    ring: Ring,
+    glow: f64,
     alpha: f64,
     part: f64,
     is_solid: bool,
-    ids: [&'a Id; 2],
+    ids: [&'a Id; 3],
 }
 
 struct Framed {
     hole: Rectangle<i32, Physical>,
     radius: f64,
     border: Option<Element>,
-    shadow: Option<Element>,
+    shadows: Vec<Element>,
 }
 
 #[derive(Default)]
@@ -424,16 +428,28 @@ impl State {
         let mut elements = if self.picker.is_some() {
             Vec::new()
         } else {
-            self.cursor_elements(renderer, monitor)
+            let mut elements = self.cursor_elements(renderer, monitor);
+            elements.extend(self.carried_elements(renderer, monitor));
+            elements
         };
         elements.extend(self.scene(renderer, monitor, viewer));
         elements
     }
 
+    fn carried_elements(&self, renderer: &mut GlesRenderer, monitor: &Monitor) -> Vec<Element> {
+        let Some((surface, at)) = self.picture_carried() else {
+            return Vec::new();
+        };
+        let at = at - monitor.area.loc.to_f64();
+        let kind = Kind::Unspecified;
+        let drawn = draw_tree(renderer, surface, at, monitor.scale(), 1.0, kind);
+        drawn.into_iter().map(Element::from).collect()
+    }
+
     fn cursor_elements(&self, renderer: &mut GlesRenderer, monitor: &Monitor) -> Vec<Element> {
         let scale = monitor.scale();
         let at = self.pointer_at;
-        if !monitor.is_near(at) {
+        if !monitor.is_near(at) || self.fingers.hide_pointer {
             return Vec::new();
         }
         let at = at - monitor.area.loc.to_f64();
@@ -445,6 +461,7 @@ impl State {
             }
             CursorImageStatus::Named(icon) if self.nested.is_none() => {
                 let pointer = self.cursors.pointer(*icon, scale);
+                let (pointer, _) = pointer.at(self.moment);
                 let at = (at - pointer.tip).to_physical(scale);
                 let kind = Kind::Cursor;
                 let size = Some(pointer.size);
@@ -504,14 +521,14 @@ impl State {
             area,
             radius: outer,
         };
-        let shade = |id: &Id, shade: Shade, colour: [f32; 4], alpha: f64| {
+        let shade = |id: &Id, shade: Shade, ring: Ring, alpha: f64| {
             let effects = brush.effects.clone()?;
             Some(Element::from(Shaded {
                 effects,
                 id: id.clone(),
                 shade,
                 shape,
-                colour,
+                ring,
                 alpha: short(alpha),
             }))
         };
@@ -522,24 +539,42 @@ impl State {
                 hole.size.to_f64() - Size::from((2.0 * below, 2.0 * below)),
             ),
             inner: (radius - below).max(0.0),
+            angle: f64::from(self.config.gradient.angle).to_radians(),
         };
-        let shadow = &self.config.shadow;
-        let mut dark = colour(&shadow.colour).unwrap_or(COVER);
-        dark[3] = short(f64::from(shadow.opacity) / 100.0);
-        let cast = Shade::Shadow {
-            range: f64::from(shadow.range) * scale,
-            power: shadow.falloff.into(),
+        let (shadow, glow) = (&self.config.shadow, &self.config.glow);
+        let around = |id: &Id, text: &str, opacity: i32, size: [i32; 2], alpha: f64| {
+            let mut shown = colour(text).unwrap_or(COVER);
+            shown[3] = short(f64::from(opacity) / 100.0);
+            let cast = Shade::Shadow {
+                range: f64::from(size[0]) * scale,
+                power: size[1].into(),
+            };
+            (alpha > 0.0)
+                .then(|| shade(id, cast, [shown; 3], alpha))
+                .flatten()
         };
-        let has_shadow = shadow.enabled && frame.part > 0.0;
+        let alpha = frame.alpha * frame.part;
+        let halo = glow.enabled.then(|| {
+            let size = [glow.range, glow.falloff];
+            around(
+                frame.ids[2],
+                &glow.colour,
+                glow.opacity,
+                size,
+                alpha * frame.glow,
+            )
+        });
+        let cast = shadow.enabled.then(|| {
+            let size = [shadow.range, shadow.falloff];
+            around(frame.ids[1], &shadow.colour, shadow.opacity, size, alpha)
+        });
         Framed {
             hole,
             radius,
             border: (border > 0.0)
-                .then(|| shade(frame.ids[0], ring, frame.colour, frame.alpha))
+                .then(|| shade(frame.ids[0], ring, frame.ring, frame.alpha))
                 .flatten(),
-            shadow: has_shadow
-                .then(|| shade(frame.ids[1], cast, dark, frame.alpha * frame.part))
-                .flatten(),
+            shadows: halo.into_iter().chain(cast).flatten().collect(),
         }
     }
 
@@ -549,9 +584,9 @@ impl State {
         brush: &Brush,
         pane: &Pane,
         stance: Stance,
-    ) -> (Vec<Element>, Option<Element>) {
+    ) -> (Vec<Element>, Vec<Element>) {
         let Some(surface) = surface_of(&pane.window) else {
-            return (Vec::new(), None);
+            return (Vec::new(), Vec::new());
         };
         let (view, scale, now) = (brush.view, brush.view.scale, self.moment);
         let look = &pane.look;
@@ -570,11 +605,12 @@ impl State {
             Frame {
                 place,
                 thickness: pane.thickness.into(),
-                colour: look.colour.at(now),
+                ring: look.ring.at(now),
+                glow: look.glow.at(now),
                 alpha,
                 part,
                 is_solid,
-                ids: [&look.border, &look.shadow],
+                ids: [&look.border, &look.shadow, &look.halo],
             },
         );
         let is_still = !look.changes_shape(now) && stance.is_still();
@@ -593,9 +629,15 @@ impl State {
         };
         let edge = view.area(from);
         let to = if is_still { edge } else { framed.hole };
-        let haze = (!is_solid && !pane.is_fullscreen && self.config.blur.windows)
-            .then(|| self.haze(brush, HAZE_IN_WINDOWS, alpha))
-            .flatten();
+        let haze = (!is_solid
+            && !pane.is_fullscreen
+            && pane
+                .rule
+                .blur
+                .or_else(|| wants_blur(&surface))
+                .unwrap_or(self.config.blur.windows))
+        .then(|| self.haze(brush, HAZE_IN_WINDOWS, alpha))
+        .flatten();
         let shape = Shape {
             area: to.to_f64(),
             radius: framed.radius,
@@ -628,7 +670,45 @@ impl State {
             })
             .collect();
         elements.extend(framed.border);
-        (elements, framed.shadow)
+        let marks = self.draw_marks(brush, pane, place, alpha * part);
+        elements.splice(0..0, marks);
+        (elements, framed.shadows)
+    }
+
+    fn draw_marks(&self, brush: &Brush, pane: &Pane, place: Spot, alpha: f64) -> Vec<Element> {
+        let tabs = self.tabs_of(pane);
+        let Some(effects) = brush.effects.as_ref().filter(|_| tabs.len() > 1) else {
+            return Vec::new();
+        };
+        let (windows, scale) = (&self.config.windows, brush.view.scale);
+        let highest = f64::from(self.monitor_of(pane.space).area.loc.y);
+        let marks = marks_above(place, tabs.len(), highest);
+        let drawn = tabs.iter().zip(marks).map(|(tab, mark)| {
+            let is_own = tab.window == pane.window;
+            let shown = if is_own {
+                &windows.active
+            } else {
+                &windows.inactive
+            };
+            let area = brush.view.spot(mark).to_f64();
+            let far = Rectangle::new((-NOWHERE, -NOWHERE).into(), (1.0, 1.0).into());
+            Element::from(Shaded {
+                effects: effects.clone(),
+                id: tab.mark.clone(),
+                shade: Shade::Border {
+                    hole: far,
+                    inner: 0.0,
+                    angle: 0.0,
+                },
+                shape: Shape {
+                    area,
+                    radius: mark.size.h * scale / 2.0,
+                },
+                ring: [colour(shown).unwrap_or(COVER); 3],
+                alpha: short(alpha),
+            })
+        });
+        drawn.collect()
     }
 
     fn draw_ghost(
@@ -636,16 +716,17 @@ impl State {
         brush: &Brush,
         ghost: &Ghost,
         stance: Stance,
-    ) -> (Vec<Element>, Option<Element>) {
+    ) -> (Vec<Element>, Vec<Element>) {
         let Some(effects) = brush.effects.clone() else {
-            return (Vec::new(), None);
+            return (Vec::new(), Vec::new());
         };
         let left = ghost.fading.at(self.moment);
         let mut place = ghost.place;
-        let (thickness, colour, part) = match ghost.origin {
+        let (thickness, ring, glow, part) = match ghost.origin {
             Origin::Window {
                 thickness,
-                colour,
+                ring,
+                glow,
                 frame,
                 grows,
                 ..
@@ -653,9 +734,9 @@ impl State {
                 if grows {
                     place = grown(place, growth(left));
                 }
-                (thickness, colour, frame)
+                (thickness, ring, glow, frame)
             }
-            Origin::Panel(_) => (0.0, CLEAR, 0.0),
+            Origin::Panel(_) => (0.0, [CLEAR; 3], 0.0, 0.0),
         };
         place.loc += stance.offset;
         let alpha = left.clamp(0.0, 1.0) * stance.alpha;
@@ -665,11 +746,12 @@ impl State {
             Frame {
                 place,
                 thickness,
-                colour,
+                ring,
+                glow,
                 alpha,
                 part,
                 is_solid: false,
-                ids: [&ghost.border, &ghost.shadow],
+                ids: [&ghost.border, &ghost.shadow, &ghost.halo],
             },
         );
         let (is_blurred, from) = if is_panel {
@@ -693,7 +775,7 @@ impl State {
         };
         let mut elements = vec![snapshot.into()];
         elements.extend(framed.border);
-        (elements, framed.shadow)
+        (elements, framed.shadows)
     }
 
     fn draw_panel(
@@ -705,7 +787,7 @@ impl State {
     ) -> Vec<Element> {
         let (surface, scale) = (panel.wl_surface(), brush.view.scale);
         let alpha = self.opening_of(panel);
-        let is_blurred = self.config.blur.panels
+        let is_blurred = wants_blur(surface).unwrap_or(self.config.blur.panels)
             && matches!(panel.layer(), Layer::Top | Layer::Overlay)
             && !self.config.panels.is_plain(panel.namespace())
             && is_see_through(surface);
@@ -785,13 +867,13 @@ impl State {
             let Some(stance) = stance.filter(|_| ghost.on == monitor.name) else {
                 continue;
             };
-            let (elements, shadow) = self.draw_ghost(brush, ghost, *stance);
+            let (elements, shadows) = self.draw_ghost(brush, ghost, *stance);
             if is_floating {
                 to.floating.extend(elements);
-                to.floating.extend(shadow);
+                to.floating.extend(shadows);
             } else {
                 to.tiled.extend(elements);
-                to.shadows.extend(shadow);
+                to.shadows.extend(shadows);
             }
         }
     }
@@ -828,7 +910,7 @@ impl State {
             };
             let brush = brush.moved(self.carried(pane).unwrap_or_default());
             let popups = draw_popups_of(renderer, pane, brush.view, stance);
-            let (elements, shadow) = self.draw_window(renderer, &brush, pane, stance);
+            let (elements, shadows) = self.draw_window(renderer, &brush, pane, stance);
             let is_over = is_floating(&pane)
                 && self.fullscreen_in(pane.space).is_some()
                 && self.is_visible(pane);
@@ -842,12 +924,12 @@ impl State {
             } else {
                 layers.popups.extend(popups);
                 layers.tiled.extend(elements);
-                layers.shadows.extend(shadow);
+                layers.shadows.extend(shadows);
                 continue;
             };
             to.extend(popups);
             to.extend(elements);
-            to.extend(shadow);
+            to.extend(shadows);
         }
         layers
     }

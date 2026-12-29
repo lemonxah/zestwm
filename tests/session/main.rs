@@ -1,7 +1,14 @@
 mod capture;
 mod client;
 mod colour;
+mod gamma;
+mod idle;
+mod keeping;
+mod lists;
 mod monitors;
 mod pointing;
+mod protocols;
 mod shutdown;
+mod touching;
 mod windows;
+mod writing;

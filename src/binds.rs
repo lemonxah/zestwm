@@ -1,5 +1,15 @@
 use crate::tree::Direction;
-use smithay::input::keyboard::{Keysym, ModifiersState, xkb};
+use smithay::input::keyboard::{Keysym, ModifiersState, keysyms, xkb};
+use std::ops::RangeInclusive;
+
+pub(crate) const LEFT_BUTTON: u32 = 0x110;
+pub(crate) const MEDIA_KEYS: RangeInclusive<u32> = 0x1008_ff01..=0x1008_ffff;
+const FUNCTION_KEYS: RangeInclusive<u32> = keysyms::KEY_F1..=keysyms::KEY_F35;
+const LONE_KEYS: [u32; 3] = [
+    keysyms::KEY_Pause,
+    keysyms::KEY_Scroll_Lock,
+    keysyms::KEY_Print,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -9,6 +19,11 @@ pub enum Action {
     Fullscreen,
     Float,
     PickColour,
+    Shortcuts,
+    PutAside,
+    TurnAside,
+    TurnTab,
+    NextTab,
     TurnSplit,
     NextWindow,
     LastWindow,
@@ -83,6 +98,7 @@ const MOVES: [Words; 9] = [
 pub enum Shortcut {
     Action(Action),
     Command(String),
+    App(String),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -95,7 +111,7 @@ pub struct Keys {
 }
 
 impl Action {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 40] = [
         Self::Terminal,
         Self::Close,
         Self::Fullscreen,
@@ -107,6 +123,10 @@ impl Action {
         Self::NextWindow,
         Self::LastWindow,
         Self::TurnSplit,
+        Self::TurnTab,
+        Self::NextTab,
+        Self::PutAside,
+        Self::TurnAside,
         Self::Move(Direction::Left),
         Self::Move(Direction::Right),
         Self::Move(Direction::Up),
@@ -130,6 +150,7 @@ impl Action {
         Self::MoveToWorkspace(8),
         Self::MoveToWorkspace(9),
         Self::PickColour,
+        Self::Shortcuts,
         Self::Exit,
     ];
 
@@ -144,6 +165,23 @@ impl Action {
             Self::Fullscreen => ("fullscreen", "Fullscreen on or off", "Super+F"),
             Self::Float => ("float", "Floating on or off", "Super+X"),
             Self::PickColour => ("pick-colour", "Pick a colour", "Super+Shift+C"),
+            Self::Shortcuts => (
+                "shortcuts",
+                "Take the shortcuts back from a program, or give them to it",
+                "Super+Escape",
+            ),
+            Self::PutAside => ("put-aside", "Put the window aside", "Super+Shift+Minus"),
+            Self::TurnAside => (
+                "turn-aside",
+                "Show or hide the window that was put aside",
+                "Super+Minus",
+            ),
+            Self::TurnTab => (
+                "turn-tab",
+                "Put the window into a tab with the one before, or take it out",
+                "Super+T",
+            ),
+            Self::NextTab => ("next-tab", "Go to the next tab", "Super+Grave"),
             Self::Focus(Direction::Left) => ("focus-left", "Go to the left window", "Super+Left"),
             Self::Focus(Direction::Right) => {
                 ("focus-right", "Go to the right window", "Super+Right")
@@ -170,6 +208,13 @@ impl Action {
             Self::Workspace(number) => numbered(WORKSPACES, number),
             Self::MoveToWorkspace(number) => numbered(MOVES, number),
         }
+    }
+
+    pub(crate) fn gives_way(self) -> bool {
+        matches!(
+            self,
+            Self::Shortcuts | Self::PutAside | Self::TurnAside | Self::TurnTab | Self::NextTab
+        )
     }
 
     pub fn name(self) -> &'static str {
@@ -208,6 +253,15 @@ impl Keys {
             *held = true;
         }
         Ok(keys)
+    }
+
+    pub(crate) fn are_for_writing(self) -> bool {
+        let is_held = self.main || self.alt || self.ctrl;
+        let is_lone = [MEDIA_KEYS, FUNCTION_KEYS]
+            .iter()
+            .any(|keys| keys.contains(&self.key))
+            || LONE_KEYS.contains(&self.key);
+        !is_held && !is_lone
     }
 
     pub fn pressed(held: &ModifiersState, key: Keysym, is_nested: bool) -> Self {

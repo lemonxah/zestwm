@@ -1,4 +1,5 @@
 version := `grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/'`
+features := `pkg-config --atleast-version=1.26 libinput && echo --features dials || true`
 
 [doc("List the recipes")]
 default:
@@ -10,22 +11,22 @@ current:
 
 [doc("Build the release programs")]
 build:
-    cargo build --release --locked
+    cargo build --release --locked {{features}}
 
 [doc("Run zestwm in a window: just run [COMMAND]")]
 run *command:
-    cargo run --locked --bin zestwm -- {{command}}
+    cargo run --locked {{features}} --bin zestwm -- {{command}}
 
 [doc("Check the format and the lints")]
 check:
     cargo fmt --all --check
-    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy --workspace --all-targets --locked {{features}} -- -D warnings
 
 [doc("Run all tests")]
 test:
-    cargo test --workspace --locked
+    cargo test --workspace --locked {{features}}
 
-[doc("Try the real session in virtual machines: just test-vm [basics] [monitors] [console] [pointer] [capture]")]
+[doc("Try the real session in virtual machines: just test-vm [basics] [monitors] [console] [pointer] [capture] [gamma] [cards] [devices]")]
 test-vm *scenarios: build
     cd tests/vm && python3 run.py {{scenarios}}
 

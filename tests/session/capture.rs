@@ -1,5 +1,10 @@
-use crate::client::{App, Copied, Desk, inside};
+use crate::client::{App, Copied, Desk, ask, inside};
+use serde_json::{Value, json};
 use smithay::utils::{Physical, Size};
+use std::ffi::OsStr;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
 use wayland_client::protocol::wl_shm::Format;
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_frame_v1::FailureReason;
 
@@ -136,4 +141,145 @@ fn a_copy_into_a_buffer_of_another_size_is_an_error() {
     let error = app.connection.protocol_error().unwrap();
     assert_eq!(error.object_interface, "zwlr_screencopy_frame_v1");
     assert_eq!(error.code, 1);
+}
+
+struct Listener {
+    folder: std::path::PathBuf,
+    stream: UnixStream,
+}
+
+impl Listener {
+    fn new(desk: &mut Desk, name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("zestwm-{name}-{}", std::process::id()));
+        desk.state
+            .offer_control(&folder, OsStr::new("wayland-8"))
+            .unwrap();
+        let mut stream = UnixStream::connect(folder.join("wayland-8.sock")).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        stream.write_all(b"[\"events\"]\n").unwrap();
+        for _ in 0..4 {
+            desk.turn();
+        }
+        let mut own = Self { folder, stream };
+        assert_eq!(own.heard(), [json!({"ok": null})]);
+        own
+    }
+
+    fn heard(&mut self) -> Vec<Value> {
+        let mut said = String::new();
+        if let Err(error) = self.stream.read_to_string(&mut said) {
+            assert_eq!(error.kind(), ErrorKind::WouldBlock);
+        }
+        said.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn heard_of(&mut self, name: &str) -> Vec<Value> {
+        let mut heard = self.heard();
+        heard.retain(|event| event["event"] == name);
+        heard
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn copy(desk: &mut Desk, app: &mut App) {
+    let output = app.output("nested");
+    let own = app.queue.handle();
+    let frame = app.copies.capture_output(0, &output, &own, ());
+    frame.copy(&app.buffer((1000, 800)));
+    app.settle(desk);
+    frame.destroy();
+    app.settle(desk);
+}
+
+#[test]
+fn a_capture_is_told_from_its_second_picture_to_its_end() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (_, window) = app.open(&mut desk);
+    let mut listener = Listener::new(&mut desk, "session");
+    let handle = app.seen.listed[0].handle.clone().unwrap();
+    let own = app.queue.handle();
+    let source = app.window_sources.create_source(&handle, &own, ());
+    let session = app.capture(&mut desk, &source);
+    let size = inside(desk.area(&window));
+    app.take(&mut desk, &session, size).destroy();
+    assert_eq!(ask(&mut desk, "captures").unwrap(), json!([]));
+    app.take(&mut desk, &session, size).destroy();
+    let known = ask(&mut desk, "captures").unwrap();
+    let id = ask(&mut desk, "clients").unwrap()[0]["id"].clone();
+    let own = json!([{"id": 1, "monitor": null, "window": id, "pid": std::process::id()}]);
+    assert_eq!(known, own);
+    app.take(&mut desk, &session, size).destroy();
+    let heard: Vec<Value> = listener.heard();
+    assert_eq!(
+        heard,
+        [json!({"event": "capture-started", "capture": known[0]})]
+    );
+    session.destroy();
+    app.settle(&mut desk);
+    assert_eq!(
+        listener.heard(),
+        [json!({"event": "capture-stopped", "capture": known[0]})]
+    );
+    assert_eq!(ask(&mut desk, "captures").unwrap(), json!([]));
+}
+
+#[test]
+fn copies_are_one_capture_while_they_follow_each_other() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let mut listener = Listener::new(&mut desk, "copies");
+    copy(&mut desk, &mut app);
+    assert_eq!(listener.heard_of("capture-started").len(), 0);
+    for _ in 0..5 {
+        copy(&mut desk, &mut app);
+    }
+    let started = listener.heard();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0]["event"], "capture-started");
+    assert_eq!(started[0]["capture"]["monitor"], "nested");
+    assert_eq!(started[0]["capture"]["window"], Value::Null);
+    std::thread::sleep(Duration::from_millis(2100));
+    app.settle(&mut desk);
+    let stopped = listener.heard();
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0]["event"], "capture-stopped");
+    assert_eq!(stopped[0]["capture"], started[0]["capture"]);
+
+    let mut other = App::new(&mut desk);
+    copy(&mut desk, &mut other);
+    copy(&mut desk, &mut other);
+    assert_eq!(listener.heard_of("capture-started").len(), 1);
+    drop(other);
+    app.settle(&mut desk);
+    assert_eq!(listener.heard_of("capture-stopped").len(), 1);
+}
+
+#[test]
+fn fullscreen_is_told_for_the_window_and_its_workspace() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (opened, _) = app.open(&mut desk);
+    let mut listener = Listener::new(&mut desk, "fullscreen");
+    for is_fullscreen in [true, false] {
+        if is_fullscreen {
+            opened.toplevel.set_fullscreen(None);
+        } else {
+            opened.toplevel.unset_fullscreen();
+        }
+        app.settle(&mut desk);
+        let heard = listener.heard();
+        let of = |name: &str| heard.iter().find(|event| event["event"] == name).unwrap();
+        assert_eq!(of("monitors")["workspaces"][0]["fullscreen"], is_fullscreen);
+        assert_eq!(of("changed")["window"]["fullscreen"], is_fullscreen);
+        let changes = of("changed")["changes"].as_array().unwrap();
+        assert!(changes.contains(&"fullscreen".into()));
+    }
 }

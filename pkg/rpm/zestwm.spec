@@ -52,7 +52,7 @@ session, or without screens for tests.
 %build
 export CARGO_TARGET_DIR=%{cargo_target}
 export RUSTFLAGS="${RUSTFLAGS/-Cdebuginfo=2/-Cdebuginfo=0}"
-cargo build --release --locked
+cargo build --release --locked --features dials
 
 %install
 pkg/stage.sh %{buildroot}%{_prefix} %{cargo_target}/release
@@ -69,6 +69,8 @@ rm -r %{buildroot}%{_docdir}/zestwm
 %{_datadir}/wayland-sessions/zestwm.desktop
 %dir %{_datadir}/xdg-desktop-portal
 %{_datadir}/xdg-desktop-portal/zestwm-portals.conf
+%dir %{_datadir}/xdg-desktop-portal/portals
+%{_datadir}/xdg-desktop-portal/portals/zestwm.portal
 %{_prefix}/lib/systemd/user/zestwm-session.target
 %dir %{_sysconfdir}/xdg/xdg-desktop-portal-wlr
 %config(noreplace) %{_sysconfdir}/xdg/xdg-desktop-portal-wlr/zestwm

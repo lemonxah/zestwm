@@ -1,4 +1,5 @@
 use crate::config::{self, Change};
+use crate::pads::Layout;
 use crate::tree::Area;
 use serde::Deserialize;
 use serde_json::Value;
@@ -14,7 +15,7 @@ const ID: &str = "displays.";
 const MAIN: &str = "displays.main";
 const ARRANGEMENT: &str = "displays.arrangement";
 const WORKSPACES: &str = ".workspaces";
-const SAFE: [&str; 3] = [WORKSPACES, ".sdr-brightness", ".sdr-saturation"];
+const SAFE: [&str; 4] = [WORKSPACES, ".tearing", ".sdr-brightness", ".sdr-saturation"];
 pub const BRIGHTNESS: (i32, i32) = (80, 600);
 pub const SATURATION: (i32, i32) = (50, 200);
 const SMALLEST: f64 = 0.5;
@@ -71,9 +72,11 @@ pub struct Display {
     pub scale: f64,
     pub rotation: Rotation,
     pub vrr: Vrr,
+    pub tearing: bool,
     pub hdr: bool,
     pub sdr_brightness: i32,
     pub sdr_saturation: i32,
+    pub profile: String,
     pub workspaces: Vec<u32>,
 }
 
@@ -101,6 +104,7 @@ pub struct Screen {
     pub model: String,
     pub modes: Vec<Shape>,
     pub can_vrr: bool,
+    pub can_tear: bool,
     pub can_hdr: bool,
 }
 
@@ -113,7 +117,9 @@ pub struct Placed {
     pub scale: f64,
     pub rotation: Rotation,
     pub vrr: Vrr,
+    pub tearing: bool,
     pub hdr: Option<Hdr>,
+    pub profile: String,
     pub workspaces: Vec<u32>,
     pub area: Area,
 }
@@ -121,6 +127,8 @@ pub struct Placed {
 #[derive(Default)]
 struct Known {
     screens: Vec<Screen>,
+    devices: Vec<String>,
+    pads: Vec<Layout>,
     trial: BTreeMap<String, Option<toml_edit::Value>>,
     number: u64,
 }
@@ -230,16 +238,18 @@ impl Default for Display {
             scale: 1.0,
             rotation: Rotation::None,
             vrr: Vrr::Off,
+            tearing: false,
             hdr: false,
             sdr_brightness: 203,
             sdr_saturation: 100,
+            profile: String::new(),
             workspaces: Vec::new(),
         }
     }
 }
 
 impl Mode {
-    fn text(self) -> String {
+    pub(crate) fn text(self) -> String {
         let size = format!("{}x{}", self.width, self.height);
         match self.rate {
             Some(rate) => format!("{size}@{}", short(rate)),
@@ -257,11 +267,11 @@ impl Mode {
 }
 
 impl Shape {
-    fn rate(&self) -> f64 {
+    pub(crate) fn rate(&self) -> f64 {
         f64::from(self.refresh) / 1000.0
     }
 
-    fn mode(&self) -> Mode {
+    pub(crate) fn mode(&self) -> Mode {
         Mode {
             width: self.width,
             height: self.height,
@@ -271,7 +281,7 @@ impl Shape {
 }
 
 impl Screen {
-    fn title(&self) -> String {
+    pub(crate) fn title(&self) -> String {
         match self.label() {
             Some(label) => format!("{}, {label}", self.name),
             None => self.name.clone(),
@@ -285,7 +295,7 @@ impl Screen {
             .cloned()
     }
 
-    fn fitting(&self, wanted: Mode) -> Option<usize> {
+    pub(crate) fn fitting(&self, wanted: Mode) -> Option<usize> {
         let fitting = self
             .modes
             .iter()
@@ -303,7 +313,7 @@ impl Screen {
         }
     }
 
-    fn mode(&self, wanted: Option<Mode>) -> Option<usize> {
+    pub(crate) fn mode(&self, wanted: Option<Mode>) -> Option<usize> {
         wanted
             .and_then(|wanted| self.fitting(wanted))
             .or_else(|| self.modes.iter().position(|mode| mode.is_preferred))
@@ -358,13 +368,15 @@ impl Displays {
                     scale: own.scale,
                     rotation: own.rotation,
                     vrr: if screen.can_vrr { own.vrr } else { Vrr::Off },
+                    tearing: own.tearing && screen.can_tear,
                     hdr: (own.hdr && screen.can_hdr).then_some(Hdr {
                         brightness: own.sdr_brightness,
                         saturation: own.sdr_saturation,
                     }),
+                    profile: own.profile.clone(),
                     workspaces: own.workspaces.clone(),
                     area: mode
-                        .map(|at| Area::from_size(size(&screen.modes[at], &own)))
+                        .map(|at| Area::from_size(size(&screen.modes[at], own.scale, own.rotation)))
                         .unwrap_or_default(),
                 }
             })
@@ -545,9 +557,19 @@ impl Displays {
             let field = Field::choice(&id("vrr"), label, own.vrr.name(), "off", kinds);
             fields.push(field.help(help));
         }
+        if screen.can_tear {
+            let help = "Fullscreen games that ask for it show pictures at once. Parts of two pictures can be visible.";
+            let label = "Tearing in games";
+            let field = Field::toggle(&id("tearing"), label, own.tearing, false);
+            fields.push(field.help(help));
+        }
         if screen.can_hdr {
             fields.extend(light(&own, id));
         }
+        fields.push(
+            Field::text(&id("profile"), "Colour profile", &own.profile, "")
+                .help("Path of an ICC file. It is not used while HDR is on."),
+        );
         let numbers: Vec<String> = own.workspaces.iter().map(ToString::to_string).collect();
         fields.push(
             Field::text(&id("workspaces"), "Workspaces", &numbers.join(", "), "")
@@ -595,6 +617,22 @@ impl Shared {
 
     pub fn set_screens(&self, screens: Vec<Screen>) {
         self.known().screens = screens;
+    }
+
+    pub(crate) fn devices(&self) -> Vec<String> {
+        self.known().devices.clone()
+    }
+
+    pub(crate) fn set_devices(&self, devices: Vec<String>) {
+        self.known().devices = devices;
+    }
+
+    pub(crate) fn pads(&self) -> Vec<Layout> {
+        self.known().pads.clone()
+    }
+
+    pub(crate) fn set_pads(&self, pads: Vec<Layout>) {
+        self.known().pads = pads;
     }
 
     pub(crate) fn trial(&self) -> Vec<Change> {
@@ -688,11 +726,11 @@ fn unset(id: &str, label: &str, value: Option<&str>, options: Vec<Choice>, unset
     Field::new(id, label, value.into(), Value::Null, kind)
 }
 
-fn size(shape: &Shape, own: &Display) -> Size<i32, Logical> {
+pub(crate) fn size(shape: &Shape, scale: f64, rotation: Rotation) -> Size<i32, Logical> {
     #[allow(clippy::cast_possible_truncation)]
-    let side = |side: i32| ((f64::from(side) / own.scale).round() as i32).max(1);
+    let side = |side: i32| ((f64::from(side) / scale).round() as i32).max(1);
     let (width, height) = (side(shape.width), side(shape.height));
-    match own.rotation {
+    match rotation {
         Rotation::None | Rotation::Half => (width, height).into(),
         Rotation::Quarter | Rotation::ThreeQuarters => (height, width).into(),
     }
@@ -744,7 +782,7 @@ fn arranged(saved: &Rows, present: &[&str]) -> Rows {
     rows
 }
 
-fn merged(saved: &Rows, arranged: Rows) -> Rows {
+pub(crate) fn merged(saved: &Rows, arranged: Rows) -> Rows {
     let mut merged = arranged;
     for row in saved {
         for (column, name) in row.iter().enumerate() {

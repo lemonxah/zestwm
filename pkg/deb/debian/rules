@@ -9,6 +9,8 @@ ifneq ($(RUST_BIN),)
 export PATH := $(RUST_BIN):$(PATH)
 endif
 
+DIALS := $(shell pkg-config --atleast-version=1.26 libinput && echo --features dials)
+
 %:
 	dh $@
 
@@ -19,7 +21,7 @@ override_dh_auto_configure:
 
 override_dh_auto_build:
 	cargo --version
-	cargo build --release --offline --locked
+	cargo build --release --offline --locked $(DIALS)
 
 override_dh_auto_test:
 

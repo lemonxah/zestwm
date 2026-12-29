@@ -1,15 +1,17 @@
 use crate::control::names;
 use crate::monitors::Name;
 use crate::render::{BACKGROUND, Element, Viewer};
-use crate::screencopy::Copy;
+use crate::screencopy::{Copy, Reel};
 use crate::state::State;
 use crate::text;
+use serde_json::{Value, json};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::{Bind, ExportMem, Offscreen};
 use smithay::desktop::Window;
 use smithay::output::{Output, WeakOutput};
+use smithay::reexports::wayland_server::Client;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_shm::Format;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -27,6 +29,7 @@ use smithay::wayland::image_copy_capture::{
     ImageCopyCaptureHandler, ImageCopyCaptureState, Session, SessionRef,
 };
 use smithay::wayland::shm::{with_buffer_contents, with_buffer_contents_mut};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 pub(crate) const FORMATS: [Format; 4] = [
@@ -55,6 +58,7 @@ struct Known {
     subject: Subject,
     drawn: Option<u64>,
     since: Instant,
+    stream: Option<u64>,
 }
 
 #[derive(Default)]
@@ -62,6 +66,8 @@ pub struct Captures {
     known: Vec<Known>,
     waiting: Vec<(SessionRef, Frame)>,
     pub(crate) copies: Vec<Copy>,
+    pub(crate) reels: Vec<Reel>,
+    streams: u64,
     pub(crate) planes: Option<DmabufConstraints>,
 }
 
@@ -153,7 +159,38 @@ pub(crate) fn draw(
     drawn.sync.wait().map_err(text)
 }
 
+impl Captures {
+    pub(crate) fn next_stream(&mut self) -> u64 {
+        self.streams += 1;
+        self.streams
+    }
+}
+
 impl State {
+    pub(crate) fn known_captures(&self) -> BTreeMap<u64, Value> {
+        let told = |id: u64, monitor: Option<&str>, window: Option<u64>, client: Option<Client>| {
+            let about = client.and_then(|client| client.get_credentials(&self.display).ok());
+            let pid = about.map(|about| about.pid);
+            let capture = json!({"id": id, "monitor": monitor, "window": window, "pid": pid});
+            (id, capture)
+        };
+        let sessions = self.captures.known.iter().filter_map(|known| {
+            let client = known.session.client();
+            Some(match &known.subject {
+                Subject::Monitor(output) => {
+                    let monitor = self.monitor_with(&output.upgrade()?)?;
+                    told(known.stream?, Some(&monitor.name), None, client)
+                }
+                Subject::Window(window) => told(known.stream?, None, Some(*window), client),
+            })
+        });
+        let reels = self.captures.reels.iter().filter_map(|reel| {
+            let client = Some(reel.client.clone());
+            Some(told(reel.stream?, Some(&reel.monitor), None, client))
+        });
+        sessions.chain(reels).collect()
+    }
+
     fn view(&self, subject: &Subject) -> Option<View> {
         match subject {
             Subject::Monitor(output) => {
@@ -317,11 +354,19 @@ impl ImageCopyCaptureHandler for State {
                 subject,
                 drawn: None,
                 since: Instant::now(),
+                stream: None,
             });
         }
     }
 
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
+        let mut known = self.captures.known.iter();
+        let goes_on = |known: &Known| {
+            known.session == *session && known.drawn.is_some() && known.stream.is_none()
+        };
+        if let Some(at) = known.position(goes_on) {
+            self.captures.known[at].stream = Some(self.captures.next_stream());
+        }
         self.captures.waiting.push((session.clone(), frame));
     }
 

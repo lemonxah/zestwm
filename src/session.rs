@@ -3,12 +3,14 @@ use crate::shutdown::run_last;
 use crate::state::State;
 use crate::text;
 use crate::{config, control};
-use smithay::backend::input::InputEvent;
-use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
+use smithay::backend::input::InputTime;
+use smithay::backend::libinput::LibinputSessionInterface;
 use smithay::backend::session::libseat::{LibSeatSession, LibSeatSessionNotifier};
 use smithay::backend::session::{Event, Session};
-use smithay::reexports::calloop::EventLoop;
-use smithay::reexports::input::{AccelProfile, Device, DeviceCapability, Libinput};
+use smithay::reexports::calloop::generic::Generic;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
+use smithay::reexports::input::{AccelProfile, Device, Libinput};
 use smithay::reexports::wayland_server::Display;
 use std::ffi::OsString;
 use std::process::{Child, Command, Stdio};
@@ -104,7 +106,7 @@ impl State {
         });
     }
 
-    fn tune(&self, device: &mut Device) {
+    pub(crate) fn tune(&self, device: &mut Device) {
         let own = &self.config.pointer;
         if device.config_accel_is_available() {
             let _ = device.config_accel_set_speed(f64::from(own.speed) / 100.0);
@@ -120,6 +122,9 @@ impl State {
         }
         if device.config_tap_finger_count() > 0 {
             let _ = device.config_tap_set_enabled(own.tap);
+        }
+        if device.config_left_handed_is_available() {
+            let _ = device.config_left_handed_set(own.left_handed);
         }
     }
 
@@ -141,20 +146,19 @@ impl State {
         library
             .udev_assign_seat(&session.seat())
             .map_err(|()| "libinput does not open the seat")?;
-        let source = LibinputInputBackend::new(library.clone());
+        let mut reader = library.clone();
+        let source = Generic::new(library.clone(), Interest::READ, Mode::Level);
         self.handle
-            .insert_source(source, |event, (), state| match event {
-                InputEvent::DeviceAdded { mut device } => {
-                    state.tune(&mut device);
-                    if device.has_capability(DeviceCapability::Keyboard) {
-                        device.led_update(state.keyboard.led_state().into());
-                    }
-                    state.devices.push(device);
-                }
-                InputEvent::DeviceRemoved { device } => {
-                    state.devices.retain(|known| *known != device);
-                }
-                event => state.handle_input(event),
+            .insert_source(source, move |_, _, state| {
+                state.hear(&mut reader);
+                Ok(PostAction::Continue)
+            })
+            .map_err(text)?;
+        let mut first = library.clone();
+        self.handle
+            .insert_source(Timer::immediate(), move |_, (), state| {
+                state.hear(&mut first);
+                TimeoutAction::Drop
             })
             .map_err(text)?;
         self.handle
@@ -162,13 +166,16 @@ impl State {
                 Event::PauseSession => {
                     library.suspend();
                     state.release_keys();
+                    state.lift_all(InputTime::now());
                     state.pause();
+                    state.hear(&mut library);
                 }
                 Event::ActivateSession => {
                     if library.resume().is_err() {
                         eprintln!("zestwm: the input devices do not return");
                     }
                     state.resume();
+                    state.hear(&mut library);
                 }
             })
             .map(drop)

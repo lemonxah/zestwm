@@ -31,6 +31,7 @@ pub struct Shown {
     pub transform: Transform,
     pub area: Area,
     pub is_main: bool,
+    pub profile: String,
     pub spaces: Vec<u32>,
 }
 
@@ -48,6 +49,7 @@ pub struct Monitor {
     pub(crate) spaces: Vec<u32>,
     pub(crate) switch: Option<Switch>,
     pub(crate) glow: Option<Glow>,
+    pub(crate) profile: String,
     global: GlobalId,
 }
 
@@ -70,6 +72,7 @@ impl Shown {
             transform: Transform::Normal,
             area,
             is_main: false,
+            profile: String::new(),
             spaces: Vec::new(),
         }
     }
@@ -115,6 +118,7 @@ impl Monitor {
         self.output.set_preferred(shown.mode);
         self.area = shown.area;
         self.is_main = shown.is_main;
+        self.profile.clone_from(&shown.profile);
         self.spaces.clone_from(&shown.spaces);
         self.redraw = true;
         layer_map_for_output(&self.output).arrange();
@@ -196,7 +200,7 @@ impl State {
             .find(|monitor| monitor.output == *output)
     }
 
-    fn space(&self, number: u32) -> Option<&Space> {
+    pub(crate) fn space(&self, number: u32) -> Option<&Space> {
         self.spaces.iter().find(|space| space.number == number)
     }
 
@@ -264,6 +268,7 @@ impl State {
                 spaces: Vec::new(),
                 switch: None,
                 glow: None,
+                profile: String::new(),
             };
             monitor.show(shown);
             self.monitors.push(monitor);
@@ -282,6 +287,7 @@ impl State {
         self.jumps = false;
         self.size_lock_screens();
         self.drop_captures();
+        self.drop_ramps();
         self.tell_x11_main();
     }
 
@@ -295,6 +301,7 @@ impl State {
         self.hovered = self.window_under(to).cloned();
         self.is_pointer_stale = true;
         self.redraw_pointer();
+        self.move_pointer_picture();
     }
 
     pub(crate) fn put_pointer(&mut self, to: Point<f64, Logical>) {
@@ -473,6 +480,7 @@ impl State {
     }
 
     pub fn move_to_space(&mut self, window: &Window, number: u32) {
+        self.take_back(window);
         self.open_space(number);
         self.put_in_space(window, number);
         self.go_to_space(number);
@@ -499,6 +507,7 @@ impl State {
         }
         if let Some(pane) = self.pane_mut(window) {
             pane.space = number;
+            pane.aside = None;
         }
         self.show_on_output(window);
     }

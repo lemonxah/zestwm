@@ -1,6 +1,6 @@
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use serde_json::Value;
-use smithay::backend::input::InputTime;
+use smithay::backend::input::{ButtonState, InputTime};
 use smithay::desktop::Window;
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
@@ -8,6 +8,7 @@ use smithay::reexports::wayland_server::Display;
 use smithay::utils::{Logical, Point};
 use std::cell::Cell;
 use std::os::fd::AsFd;
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm::{Format, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop, event_created_child,
 };
@@ -57,7 +59,24 @@ use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_locked_pointer_
     self, ZwpLockedPointerV1,
 };
 use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1;
+use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1::{
+    self, ZwpPointerGestureSwipeV1,
+};
+use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1;
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_manager_v2::ZwpTabletManagerV2;
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_dial_v2::{self, ZwpTabletPadDialV2};
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_group_v2::{
+    self, ZwpTabletPadGroupV2,
+};
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_ring_v2::{self, ZwpTabletPadRingV2};
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_strip_v2::{
+    self, ZwpTabletPadStripV2,
+};
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_pad_v2::{self, ZwpTabletPadV2};
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_seat_v2::{self, ZwpTabletSeatV2};
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_tool_v2::{self, ZwpTabletToolV2};
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_v2::ZwpTabletV2;
 use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::{
     self, ZwpRelativePointerV1,
 };
@@ -74,6 +93,8 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
     self, ZwlrScreencopyFrameV1,
 };
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1;
+use crate::lists::Lists;
+use zestwm::config::Config;
 use zestwm::state::{Client, State};
 use zestwm::tree::Area;
 use zestwm::windows::Mode;
@@ -92,6 +113,8 @@ pub struct Desk {
 #[derive(Default)]
 pub struct Seen {
     pub globals: Vec<(u32, String, u32)>,
+    pub gammas: Vec<(Option<u32>, bool)>,
+    pub is_idle: bool,
     pub sizes: Vec<(i32, i32)>,
     pub is_fullscreen: Vec<bool>,
     pub is_configured: Vec<bool>,
@@ -101,6 +124,7 @@ pub struct Seen {
     pub places: Vec<(f64, f64)>,
     pub keys_on: Option<WlSurface>,
     pub keys: Vec<u32>,
+    pub struck: Vec<(u32, bool)>,
     pub outputs: Vec<(String, WlOutput)>,
     pub panels: Vec<(u32, u32)>,
     pub closed_panels: usize,
@@ -111,6 +135,55 @@ pub struct Seen {
     pub capture: Capture,
     pub copy: Copied,
     pub colours: Colours,
+    pub presses: Vec<(u32, bool)>,
+    pub touches: Vec<Touched>,
+    pub touch_serial: Option<u32>,
+    pub pen: Vec<Drawn>,
+    pub pad: Vec<Padded>,
+    pub swipes: Vec<u32>,
+    pub is_pointed_at: bool,
+    pub entered_with: u32,
+    pub is_inhibited: Vec<bool>,
+    pub can_write: bool,
+    pub written: String,
+    pub is_method_active: Option<bool>,
+    pub lists: Lists,
+    pub keymap: String,
+    pub handle: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Touched {
+    Down(i32, f64, f64),
+    Move(i32, f64, f64),
+    Up(i32),
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Padded {
+    Has(u32),
+    Group(usize),
+    Enter,
+    Leave,
+    Removed,
+    Mode(u32),
+    Button(u32, bool),
+    Ring(f64),
+    Strip(u32),
+    Dial(i32),
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drawn {
+    Near,
+    Away,
+    Down,
+    Up,
+    Move(f64, f64),
+    Pressure(u32),
+    Button(u32, bool),
 }
 
 #[derive(Default)]
@@ -206,6 +279,19 @@ impl Desk {
         self.state.refresh();
     }
 
+    pub fn configure(&mut self, text: &str) {
+        self.state.configure(Config::read(text).unwrap()).unwrap();
+    }
+
+    pub fn drawn(&self, window: &Window) -> (i32, i32) {
+        window.geometry().size.into()
+    }
+
+    pub fn show_frame(&mut self) {
+        let name = self.state.active_monitor().name.clone();
+        self.state.send_frames(&name);
+    }
+
     pub fn focused(&self) -> Window {
         self.state.focused().unwrap().clone()
     }
@@ -232,6 +318,12 @@ impl Desk {
 
     pub fn point(&mut self, x: f64, y: f64) {
         self.state.point((x, y).into(), InputTime::now());
+    }
+
+    pub fn click(&mut self) {
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            self.state.press(0x110, state, InputTime::now());
+        }
     }
 
     pub fn at(&self) -> Point<f64, Logical> {
@@ -309,6 +401,38 @@ impl App {
         };
         app.settle(desk);
         app
+    }
+
+    pub fn bind<I>(&self, version: u32) -> I
+    where
+        I: Proxy + 'static,
+        Seen: Dispatch<I, ()>,
+    {
+        let own = self.queue.handle();
+        let wanted = I::interface().name;
+        let mut globals = self.seen.globals.iter();
+        let name = globals.find(|(_, interface, _)| interface == wanted);
+        let registry = self.connection.display().get_registry(&own, ());
+        registry.bind(name.unwrap().0, version, &own, ())
+    }
+
+    pub fn learn_touch(&mut self, desk: &mut Desk) {
+        let seat: WlSeat = self.bind(5);
+        seat.get_touch(&self.queue.handle(), ());
+        self.settle(desk);
+    }
+
+    pub fn learn_pens(&mut self, desk: &mut Desk) {
+        let own = self.queue.handle();
+        let (seat, pens): (WlSeat, ZwpTabletManagerV2) = (self.bind(5), self.bind(2));
+        pens.get_tablet_seat(&seat, &own, ());
+        self.settle(desk);
+    }
+
+    pub fn learn_gestures(&mut self, desk: &mut Desk) {
+        let gestures: ZwpPointerGesturesV1 = self.bind(1);
+        gestures.get_swipe_gesture(&self.pointer, &self.queue.handle(), ());
+        self.settle(desk);
     }
 
     pub fn settle(&mut self, desk: &mut Desk) {
@@ -416,12 +540,13 @@ impl App {
         desk: &mut Desk,
         session: &ExtImageCopyCaptureSessionV1,
         size: (i32, i32),
-    ) {
+    ) -> ExtImageCopyCaptureFrameV1 {
         self.seen.capture.failed = None;
         let frame = session.create_frame(&self.queue.handle(), ());
         frame.attach_buffer(&self.buffer(size));
         frame.capture();
         self.settle(desk);
+        frame
     }
 
     pub fn lock(&mut self, desk: &mut Desk) -> ExtSessionLockV1 {
@@ -570,13 +695,208 @@ impl Dispatch<WlPointer, ()> for Seen {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Motion {
-            surface_x,
-            surface_y,
-            ..
-        } = event
-        {
-            seen.places.push((surface_x, surface_y));
+        match event {
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => seen.places.push((surface_x, surface_y)),
+            wl_pointer::Event::Enter { serial, .. } => {
+                seen.is_pointed_at = true;
+                seen.entered_with = serial;
+            }
+            wl_pointer::Event::Leave { .. } => seen.is_pointed_at = false,
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(state),
+                ..
+            } => seen
+                .presses
+                .push((button, state == wl_pointer::ButtonState::Pressed)),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for Seen {
+    fn event(
+        seen: &mut Self,
+        _: &WlTouch,
+        event: wl_touch::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let touched = match event {
+            wl_touch::Event::Down {
+                id, x, y, serial, ..
+            } => {
+                seen.touch_serial = Some(serial);
+                Touched::Down(id, x, y)
+            }
+            wl_touch::Event::Motion { id, x, y, .. } => Touched::Move(id, x, y),
+            wl_touch::Event::Up { id, .. } => Touched::Up(id),
+            wl_touch::Event::Cancel => Touched::Cancel,
+            _ => return,
+        };
+        seen.touches.push(touched);
+    }
+}
+
+impl Dispatch<ZwpTabletSeatV2, ()> for Seen {
+    fn event(
+        _: &mut Self,
+        _: &ZwpTabletSeatV2,
+        _: zwp_tablet_seat_v2::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    event_created_child!(Self, ZwpTabletSeatV2, [
+        zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (ZwpTabletV2, ()),
+        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ()),
+        zwp_tablet_seat_v2::EVT_PAD_ADDED_OPCODE => (ZwpTabletPadV2, ()),
+    ]);
+}
+
+impl Dispatch<ZwpTabletPadV2, ()> for Seen {
+    fn event(
+        seen: &mut Self,
+        _: &ZwpTabletPadV2,
+        event: zwp_tablet_pad_v2::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        seen.pad.push(match event {
+            zwp_tablet_pad_v2::Event::Buttons { buttons } => Padded::Has(buttons),
+            zwp_tablet_pad_v2::Event::Enter { .. } => Padded::Enter,
+            zwp_tablet_pad_v2::Event::Leave { .. } => Padded::Leave,
+            zwp_tablet_pad_v2::Event::Removed => Padded::Removed,
+            zwp_tablet_pad_v2::Event::Button { button, state, .. } => Padded::Button(
+                button,
+                state == WEnum::Value(zwp_tablet_pad_v2::ButtonState::Pressed),
+            ),
+            _ => return,
+        });
+    }
+
+    event_created_child!(Self, ZwpTabletPadV2, [
+        zwp_tablet_pad_v2::EVT_GROUP_OPCODE => (ZwpTabletPadGroupV2, ()),
+    ]);
+}
+
+impl Dispatch<ZwpTabletPadGroupV2, ()> for Seen {
+    fn event(
+        seen: &mut Self,
+        _: &ZwpTabletPadGroupV2,
+        event: zwp_tablet_pad_group_v2::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        seen.pad.push(match event {
+            zwp_tablet_pad_group_v2::Event::Buttons { buttons } => Padded::Group(buttons.len() / 4),
+            zwp_tablet_pad_group_v2::Event::ModeSwitch { mode, .. } => Padded::Mode(mode),
+            _ => return,
+        });
+    }
+
+    event_created_child!(Self, ZwpTabletPadGroupV2, [
+        zwp_tablet_pad_group_v2::EVT_RING_OPCODE => (ZwpTabletPadRingV2, ()),
+        zwp_tablet_pad_group_v2::EVT_STRIP_OPCODE => (ZwpTabletPadStripV2, ()),
+        zwp_tablet_pad_group_v2::EVT_DIAL_OPCODE => (ZwpTabletPadDialV2, ()),
+    ]);
+}
+
+impl Dispatch<ZwpTabletPadRingV2, ()> for Seen {
+    fn event(
+        seen: &mut Self,
+        _: &ZwpTabletPadRingV2,
+        event: zwp_tablet_pad_ring_v2::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        seen.pad.push(match event {
+            zwp_tablet_pad_ring_v2::Event::Angle { degrees } => Padded::Ring(degrees),
+            zwp_tablet_pad_ring_v2::Event::Stop => Padded::Stop,
+            _ => return,
+        });
+    }
+}
+
+impl Dispatch<ZwpTabletPadDialV2, ()> for Seen {
+    fn event(
+        seen: &mut Self,
+        _: &ZwpTabletPadDialV2,
+        event: zwp_tablet_pad_dial_v2::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_tablet_pad_dial_v2::Event::Delta { value120 } = event {
+            seen.pad.push(Padded::Dial(value120));
+        }
+    }
+}
+
+impl Dispatch<ZwpTabletPadStripV2, ()> for Seen {
+    fn event(
+        seen: &mut Self,
+        _: &ZwpTabletPadStripV2,
+        event: zwp_tablet_pad_strip_v2::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        seen.pad.push(match event {
+            zwp_tablet_pad_strip_v2::Event::Position { position } => Padded::Strip(position),
+            zwp_tablet_pad_strip_v2::Event::Stop => Padded::Stop,
+            _ => return,
+        });
+    }
+}
+
+impl Dispatch<ZwpTabletToolV2, ()> for Seen {
+    fn event(
+        seen: &mut Self,
+        _: &ZwpTabletToolV2,
+        event: zwp_tablet_tool_v2::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let drawn = match event {
+            zwp_tablet_tool_v2::Event::ProximityIn { .. } => Drawn::Near,
+            zwp_tablet_tool_v2::Event::ProximityOut => Drawn::Away,
+            zwp_tablet_tool_v2::Event::Down { .. } => Drawn::Down,
+            zwp_tablet_tool_v2::Event::Up => Drawn::Up,
+            zwp_tablet_tool_v2::Event::Motion { x, y } => Drawn::Move(x, y),
+            zwp_tablet_tool_v2::Event::Pressure { pressure } => Drawn::Pressure(pressure),
+            zwp_tablet_tool_v2::Event::Button { button, state, .. } => Drawn::Button(
+                button,
+                state == WEnum::Value(zwp_tablet_tool_v2::ButtonState::Pressed),
+            ),
+            _ => return,
+        };
+        seen.pen.push(drawn);
+    }
+}
+
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for Seen {
+    fn event(
+        seen: &mut Self,
+        _: &ZwpPointerGestureSwipeV1,
+        event: zwp_pointer_gesture_swipe_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_pointer_gesture_swipe_v1::Event::Begin { fingers, .. } = event {
+            seen.swipes.push(fingers);
         }
     }
 }
@@ -619,9 +939,18 @@ impl Dispatch<WlKeyboard, ()> for Seen {
         _: &QueueHandle<Self>,
     ) {
         match event {
+            wl_keyboard::Event::Keymap { fd, size, .. } => {
+                let mut text = vec![0; size.try_into().unwrap()];
+                std::fs::File::from(fd).read_exact_at(&mut text, 0).unwrap();
+                seen.keymap = String::from_utf8(text).unwrap();
+            }
             wl_keyboard::Event::Enter { surface, .. } => seen.keys_on = Some(surface),
             wl_keyboard::Event::Leave { .. } => seen.keys_on = None,
-            wl_keyboard::Event::Key { key, .. } => seen.keys.push(key),
+            wl_keyboard::Event::Key { key, state, .. } => {
+                seen.keys.push(key);
+                let is_down = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
+                seen.struck.push((key, is_down));
+            }
             _ => {}
         }
     }
@@ -814,6 +1143,9 @@ impl Dispatch<ExtSessionLockSurfaceV1, ()> for Seen {
 }
 
 delegate_noop!(Seen: ignore ZwlrLayerShellV1);
+delegate_noop!(Seen: ignore ZwpTabletManagerV2);
+delegate_noop!(Seen: ignore ZwpTabletV2);
+delegate_noop!(Seen: ignore ZwpPointerGesturesV1);
 delegate_noop!(Seen: ignore ZwlrScreencopyManagerV1);
 delegate_noop!(Seen: ignore ExtImageCopyCaptureManagerV1);
 delegate_noop!(Seen: ignore ExtOutputImageCaptureSourceManagerV1);

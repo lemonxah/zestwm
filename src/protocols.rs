@@ -1,3 +1,4 @@
+use crate::binds::LEFT_BUTTON;
 use crate::focus::Focus;
 use crate::picker::{Copied, paste};
 use crate::state::{Client as Owner, State, root};
@@ -9,10 +10,8 @@ use smithay::desktop::{
     PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
     find_popup_root_surface, get_popup_toplevel_coords, layer_map_for_output,
 };
-use smithay::input::dnd::{DnDGrab, DndGrabHandler, GrabType, Source};
 use smithay::input::keyboard::LedState;
 use smithay::input::pointer::{CursorImageStatus, Focus as GrabFocus, PointerHandle};
-use smithay::input::tablet::TabletSeatHandler;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
 use smithay::reexports::calloop::Interest;
@@ -43,7 +42,7 @@ use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::ext_data_control::{DataControlHandler, DataControlState};
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::selection::data_device::{
-    DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
+    DataDeviceHandler, DataDeviceState, set_data_device_focus,
 };
 use smithay::wayland::selection::primary_selection::{
     PrimarySelectionHandler, PrimarySelectionState, set_primary_focus,
@@ -57,10 +56,10 @@ use smithay::wayland::xdg_activation::{
     XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData,
 };
 use smithay::xwayland::XWaylandClientData;
+use std::borrow::Cow;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-const LEFT_BUTTON: u32 = 0x110;
 const STILL_WANTED: Duration = Duration::from_secs(10);
 
 fn has_picture(surface: &WlSurface) -> bool {
@@ -142,14 +141,24 @@ impl CompositorHandler for State {
                 state.remember(surface);
             }
             wait_for_the_drawing(state, surface);
+            state.wait_for_the_time(surface);
         });
-        add_destruction_hook::<Self, _>(surface, |state, surface| state.remember(surface));
+        add_destruction_hook::<Self, _>(surface, |state, surface| {
+            state.tags.remove(surface);
+            state.remember(surface);
+        });
+    }
+
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.awake.retain(|known| known != surface);
+        self.rest_when_nobody_objects();
     }
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.popups.commit(surface);
         let root = root(surface);
+        self.commit_carried(&root);
         if self.commit_panel(&root) {
             return;
         }
@@ -235,6 +244,8 @@ impl SeatHandler for State {
         let client = focused
             .and_then(WaylandFocus::wl_surface)
             .and_then(|surface| self.display.get_client(surface.id()).ok());
+        let surface = focused.and_then(WaylandFocus::wl_surface);
+        self.pads_follow(surface.map(Cow::into_owned));
         set_data_device_focus(&self.display, seat, client.clone());
         set_primary_focus(&self.display, seat, client);
     }
@@ -250,10 +261,6 @@ impl SeatHandler for State {
             }
         }
     }
-}
-
-impl TabletSeatHandler for State {
-    type ToolFocus = WlSurface;
 }
 
 impl PointerConstraintsHandler for State {
@@ -337,27 +344,6 @@ impl DataDeviceHandler for State {
 impl PrimarySelectionHandler for State {
     fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
         &mut self.protocols.primary
-    }
-}
-
-impl DndGrabHandler for State {}
-
-impl WaylandDndGrabHandler for State {
-    fn dnd_requested<S: Source>(
-        &mut self,
-        source: S,
-        _: Option<WlSurface>,
-        seat: Seat<Self>,
-        serial: Serial,
-        kind: GrabType,
-    ) {
-        let pointer = self.pointer.clone();
-        let (GrabType::Pointer, Some(start)) = (kind, pointer.grab_start_data()) else {
-            source.cancel();
-            return;
-        };
-        let grab = DnDGrab::new_pointer(&self.display, start, source, seat);
-        pointer.set_grab(self, grab, serial, GrabFocus::Keep);
     }
 }
 
@@ -479,7 +465,7 @@ impl XdgShellHandler for State {
 
     fn move_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, serial: Serial) {
         if let Some(window) = self.window_of(&toplevel)
-            && self.pointer.has_grab(serial)
+            && self.is_pressed_with(serial)
         {
             self.drag_by_program(&window, LEFT_BUTTON, None);
         }
@@ -504,7 +490,7 @@ impl XdgShellHandler for State {
             _ => return,
         };
         if let Some(window) = self.window_of(&toplevel)
-            && self.pointer.has_grab(serial)
+            && self.is_pressed_with(serial)
         {
             self.drag_by_program(&window, LEFT_BUTTON, Some(Edges { x, y }));
         }
@@ -573,7 +559,15 @@ impl IdleInhibitHandler for State {
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
-        self.awake.retain(|known| *known != surface);
+        if let Some(at) = self.awake.iter().position(|known| *known == surface) {
+            self.awake.swap_remove(at);
+        }
+        self.rest_when_nobody_objects();
+    }
+}
+
+impl State {
+    fn rest_when_nobody_objects(&mut self) {
         let is_inhibited = !self.awake.is_empty();
         self.protocols.idle.set_is_inhibited(is_inhibited);
     }

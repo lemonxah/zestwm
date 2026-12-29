@@ -15,7 +15,7 @@ WORK = Path(os.environ.get("CARGO_TARGET_DIR", SOURCE / "target")) / "vm"
 IMAGE = "Arch-Linux-x86_64-cloudimg.qcow2"
 MIRROR = "https://geo.mirror.pkgbuild.com/images/latest"
 PORT = int(os.environ.get("ZESTWM_TEST_PORT", "2397"))
-PACKAGES = "mesa polkit ttf-fira-sans jq libinput seatd libxkbcommon-x11 fontconfig foot xorg-xwayland xorg-xeyes xcursor-themes wl-clipboard wev cage sway grim".split()
+PACKAGES = "mesa polkit ttf-fira-sans jq libinput seatd libxkbcommon-x11 fontconfig foot xorg-xwayland xorg-xeyes xcursor-themes wl-clipboard wev cage sway grim wlsunset".split()
 
 
 def fetch_image():

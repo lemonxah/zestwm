@@ -6,10 +6,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 use xcursor::CursorTheme;
 use xcursor::parser::{Image, parse_xcursor};
 
 const SIZE: u32 = 24;
+const SHORTEST: Duration = Duration::from_millis(16);
 const COMMON: [&str; 3] = ["default", "Adwaita", "breeze_cursors"];
 const ARROW: [&str; 17] = [
     "#           ",
@@ -31,11 +33,14 @@ const ARROW: [&str; 17] = [
     "      ##    ",
 ];
 
-pub struct Pointer {
+pub struct Picture {
     pub buffer: MemoryRenderBuffer,
     pub size: Size<i32, Logical>,
     pub tip: Point<f64, Logical>,
+    lasts: Duration,
 }
+
+pub struct Pointer(Vec<Picture>);
 
 type Known = HashMap<(&'static str, u32), Rc<Pointer>>;
 
@@ -97,6 +102,45 @@ fn arrow() -> Image {
     }
 }
 
+impl Picture {
+    fn new(image: &Image, size: u32) -> Self {
+        let shrink = f64::from(size) / f64::from(image.size.max(1));
+        let length = |pixels: u32| f64::from(pixels) * shrink;
+        let (width, height) = (image.width.cast_signed(), image.height.cast_signed());
+        Self {
+            buffer: MemoryRenderBuffer::from_slice(
+                &image.pixels_rgba,
+                Fourcc::Argb8888,
+                (width, height),
+                1,
+                Transform::Normal,
+                None,
+            ),
+            size: Size::<f64, Logical>::from((length(image.width), length(image.height)))
+                .to_i32_round(),
+            tip: (length(image.xhot), length(image.yhot)).into(),
+            lasts: Duration::from_millis(image.delay.into()).max(SHORTEST),
+        }
+    }
+}
+
+impl Pointer {
+    pub fn at(&self, now: Duration) -> (&Picture, Option<Duration>) {
+        let whole: Duration = self.0.iter().map(|picture| picture.lasts).sum();
+        if self.0.len() < 2 {
+            return (&self.0[0], None);
+        }
+        let passed = Duration::from_nanos_u128(now.as_nanos() % whole.as_nanos());
+        let mut end = Duration::ZERO;
+        let mut pictures = self.0.iter();
+        let shown = pictures.find(|picture| {
+            end += picture.lasts;
+            passed < end
+        });
+        (shown.unwrap_or(&self.0[0]), Some(end - passed))
+    }
+}
+
 impl Default for Cursors {
     fn default() -> Self {
         let chosen = std::env::var("XCURSOR_THEME").ok();
@@ -114,8 +158,9 @@ impl Default for Cursors {
 }
 
 impl Cursors {
-    pub fn image(&self, icon: CursorIcon, size: u32) -> Image {
-        self.theme
+    fn images(&self, icon: CursorIcon, size: u32) -> Vec<Image> {
+        let known = self
+            .theme
             .as_ref()
             .and_then(|theme| {
                 files_of(icon)
@@ -123,11 +168,18 @@ impl Cursors {
                     .find_map(|name| theme.load_icon(name))
             })
             .and_then(|file| parse_xcursor(&std::fs::read(file).ok()?))
-            .and_then(|images| {
-                let distance = |image: &Image| image.size.abs_diff(size);
-                images.into_iter().min_by_key(distance)
-            })
-            .unwrap_or_else(arrow)
+            .unwrap_or_default();
+        let sizes = known.iter().map(|image| image.size);
+        let Some(nearest) = sizes.min_by_key(|own| own.abs_diff(size)) else {
+            return vec![arrow()];
+        };
+        let fitting = known.into_iter().filter(|image| image.size == nearest);
+        fitting.collect()
+    }
+
+    pub fn image(&self, icon: CursorIcon, size: u32) -> Image {
+        let mut images = self.images(icon, size).into_iter();
+        images.next().unwrap_or_else(arrow)
     }
 
     pub fn default_image(&self) -> Image {
@@ -141,23 +193,9 @@ impl Cursors {
             .borrow_mut()
             .entry((icon.name(), wanted))
             .or_insert_with(|| {
-                let image = self.image(icon, wanted);
-                let shrink = f64::from(self.size) / f64::from(image.size.max(1));
-                let length = |pixels: u32| f64::from(pixels) * shrink;
-                let (width, height) = (image.width.cast_signed(), image.height.cast_signed());
-                Rc::new(Pointer {
-                    buffer: MemoryRenderBuffer::from_slice(
-                        &image.pixels_rgba,
-                        Fourcc::Argb8888,
-                        (width, height),
-                        1,
-                        Transform::Normal,
-                        None,
-                    ),
-                    size: Size::<f64, Logical>::from((length(image.width), length(image.height)))
-                        .to_i32_round(),
-                    tip: (length(image.xhot), length(image.yhot)).into(),
-                })
+                let images = self.images(icon, wanted);
+                let pictures = images.iter().map(|image| Picture::new(image, self.size));
+                Rc::new(Pointer(pictures.collect()))
             })
             .clone()
     }
@@ -178,6 +216,28 @@ mod tests {
         let pixels = image.pixels_rgba.len();
         assert_eq!(pixels, (image.width * image.height * 4) as usize);
         let pointer = cursors.pointer(CursorIcon::Text, 2.0);
-        assert_eq!((pointer.size.w, pointer.size.h), (12, 17));
+        let (picture, next) = pointer.at(Duration::from_secs(5));
+        assert_eq!((picture.size.w, picture.size.h), (12, 17));
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn an_animated_pointer_shows_one_picture_after_the_other() {
+        let picture = |delay| {
+            let image = Image { delay, ..arrow() };
+            Picture::new(&image, SIZE)
+        };
+        let pointer = Pointer(vec![picture(100), picture(50), picture(0)]);
+        let shown = |millis| {
+            let (now, next) = pointer.at(Duration::from_millis(millis));
+            let mut all = pointer.0.iter();
+            let at = all.position(|own| std::ptr::eq(own, now)).unwrap();
+            (at, next.unwrap().as_millis())
+        };
+        assert_eq!(shown(0), (0, 100));
+        assert_eq!(shown(99), (0, 1));
+        assert_eq!(shown(100), (1, 50));
+        assert_eq!(shown(155), (2, 11));
+        assert_eq!(shown(166), (0, 100));
     }
 }

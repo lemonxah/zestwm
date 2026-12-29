@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
-use zestwm::{config, headless, nested, session};
+use zestwm::{config, headless, memory, nested, session};
 
 const USAGE: &str = "\
 usage: zestwm [COMMAND [ARGUMENT...]]
@@ -60,6 +60,7 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
+    memory::prepare();
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)

@@ -1,4 +1,5 @@
 use crate::blur::{Amount, Behind, Passes};
+use crate::looks::Ring;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::utils::CropRenderElement;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement};
@@ -30,7 +31,7 @@ pub(crate) struct Effects {
     surface: GlesTexProgram,
     border: GlesPixelProgram,
     shadow: GlesPixelProgram,
-    encode: GlesTexProgram,
+    finish: GlesTexProgram,
     passes: Option<Passes>,
 }
 
@@ -71,7 +72,7 @@ pub(crate) struct Shaped {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Shade {
-    Border { hole: Place, inner: f64 },
+    Border { hole: Place, inner: f64, angle: f64 },
     Shadow { range: f64, power: f64 },
 }
 
@@ -80,7 +81,7 @@ pub(crate) struct Shaded {
     pub id: Id,
     pub shade: Shade,
     pub shape: Shape,
-    pub colour: [f32; 4],
+    pub ring: Ring,
     pub alpha: f32,
 }
 
@@ -95,6 +96,13 @@ pub(crate) struct Snapshot {
 
 fn uniform(name: &'static str, value: UniformValue) -> Uniform<'static> {
     Uniform::new(name, value)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Colours<'a> {
+    pub gamut: Option<[f32; 9]>,
+    pub ramp: Option<&'a GlesTexture>,
+    pub profile: Option<&'a GlesTexture>,
 }
 
 fn matrix(values: [f32; 9]) -> UniformValue {
@@ -133,6 +141,9 @@ impl Effects {
             ("colour", UniformType::_4f),
             ("shape", UniformType::_4f),
             ("radius", UniformType::_1f),
+            ("middle", UniformType::_4f),
+            ("last", UniformType::_4f),
+            ("across", UniformType::_2f),
             ("hole", UniformType::_4f),
             ("inner", UniformType::_1f),
         ]);
@@ -143,7 +154,14 @@ impl Effects {
             ("range", UniformType::_1f),
             ("power", UniformType::_1f),
         ]);
-        let encode = named(&[("gamut", UniformType::Matrix3x3)]);
+        let finish = named(&[
+            ("gamut", UniformType::Matrix3x3),
+            ("ramp", UniformType::_1i),
+            ("has_ramp", UniformType::_1f),
+            ("profile", UniformType::_1i),
+            ("has_profile", UniformType::_1f),
+            ("is_hdr", UniformType::_1f),
+        ]);
         let whole = |source: &str| format!("{TEXTURE_START}{source}");
         let is_new = |renderer: &GlesRenderer| {
             let known = renderer.capabilities();
@@ -167,9 +185,9 @@ impl Effects {
                 .compile_custom_pixel_shader(include_str!("shaders/border.frag"), &border)?,
             shadow: renderer
                 .compile_custom_pixel_shader(include_str!("shaders/shadow.frag"), &shadow)?,
-            encode: renderer.compile_custom_texture_shader(
-                whole(include_str!("shaders/encode.frag")),
-                &encode,
+            finish: renderer.compile_custom_texture_shader(
+                whole(include_str!("shaders/finish.frag")),
+                &finish,
             )?,
             passes,
         })
@@ -188,6 +206,14 @@ impl Effects {
             .user_data()
             .insert_if_missing(|| Known(made.clone()));
         made
+    }
+
+    pub fn sweep(renderer: &mut GlesRenderer) {
+        let known = renderer.egl_context().user_data().get::<Known>();
+        let effects = known.and_then(|Known(known)| known.clone());
+        if let Some(passes) = effects.as_ref().and_then(|effects| effects.passes.as_ref()) {
+            let _ = renderer.with_context(|gl| passes.sweep(gl));
+        }
     }
 
     pub fn can_blur(&self) -> bool {
@@ -216,15 +242,31 @@ impl Effects {
         })
     }
 
-    pub fn encode(
+    pub fn finish(
         &self,
         frame: &mut GlesFrame<'_, '_>,
         texture: &GlesTexture,
         to: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
-        gamut: [f32; 9],
+        colours: Colours<'_>,
     ) -> Result<(), GlesError> {
-        frame.render_texture_from_to(
+        let Colours {
+            gamut,
+            ramp,
+            profile,
+        } = colours;
+        let is = |there: bool| UniformValue::_1f(if there { 1.0 } else { 0.0 });
+        let uniforms = [
+            uniform("gamut", matrix(gamut.unwrap_or(SAME))),
+            uniform("ramp", UniformValue::_1i(1)),
+            uniform("has_ramp", is(ramp.is_some())),
+            uniform("profile", UniformValue::_1i(2)),
+            uniform("has_profile", is(profile.is_some())),
+            uniform("is_hdr", is(gamut.is_some())),
+        ];
+        attach_smooth(frame, ffi::TEXTURE1, ramp)?;
+        attach_smooth(frame, ffi::TEXTURE2, profile)?;
+        let drawn = frame.render_texture_from_to(
             texture,
             Rectangle::from_size(texture.size().to_f64()),
             to,
@@ -232,9 +274,12 @@ impl Effects {
             &[Rectangle::from_size(to.size)],
             Transform::Normal,
             1.0,
-            Some(&self.encode),
-            &[uniform("gamut", matrix(gamut))],
-        )
+            Some(&self.finish),
+            &uniforms,
+        );
+        attach_to(frame, ffi::TEXTURE2, None)?;
+        attach(frame, None)?;
+        drawn
     }
 }
 
@@ -243,11 +288,38 @@ fn below(cache: Option<&UserDataMap>) -> Option<u32> {
     behind.borrow().texture()
 }
 
-#[allow(unsafe_code)]
 fn attach(frame: &mut GlesFrame<'_, '_>, texture: Option<u32>) -> Result<(), GlesError> {
+    attach_to(frame, ffi::TEXTURE1, texture)
+}
+
+#[allow(unsafe_code)]
+fn attach_to(
+    frame: &mut GlesFrame<'_, '_>,
+    unit: u32,
+    texture: Option<u32>,
+) -> Result<(), GlesError> {
     frame.with_context(|gl| unsafe {
-        gl.ActiveTexture(ffi::TEXTURE1);
+        gl.ActiveTexture(unit);
         gl.BindTexture(ffi::TEXTURE_2D, texture.unwrap_or(0));
+        gl.ActiveTexture(ffi::TEXTURE0);
+    })
+}
+
+#[allow(unsafe_code, clippy::cast_possible_wrap)]
+fn attach_smooth(
+    frame: &mut GlesFrame<'_, '_>,
+    unit: u32,
+    texture: Option<&GlesTexture>,
+) -> Result<(), GlesError> {
+    attach_to(frame, unit, texture.map(GlesTexture::tex_id))?;
+    if texture.is_none() {
+        return Ok(());
+    }
+    frame.with_context(|gl| unsafe {
+        gl.ActiveTexture(unit);
+        for filter in [ffi::TEXTURE_MIN_FILTER, ffi::TEXTURE_MAG_FILTER] {
+            gl.TexParameteri(ffi::TEXTURE_2D, filter, ffi::LINEAR as i32);
+        }
         gl.ActiveTexture(ffi::TEXTURE0);
     })
 }
@@ -550,16 +622,16 @@ impl Element for Shaded {
     #[allow(clippy::cast_possible_truncation)]
     fn current_commit(&self) -> CommitCounter {
         let Place { loc, size } = self.shape.area;
-        let (kind, one, two) = match self.shade {
-            Shade::Border { hole, inner } => (0, hole.loc.x + hole.size.w, inner),
-            Shade::Shadow { range, power } => (1, range, power),
+        let kind = match self.shade {
+            Shade::Border { hole, inner, angle } => [0.0, hole.loc.x + hole.size.w, inner, angle],
+            Shade::Shadow { range, power } => [1.0, range, power, 0.0],
         };
         let mut all = DefaultHasher::new();
-        kind.hash(&mut all);
-        for number in [loc.x, loc.y, size.w, size.h, self.shape.radius, one, two] {
+        let place = [loc.x, loc.y, size.w, size.h, self.shape.radius];
+        for number in place.into_iter().chain(kind) {
             number.to_bits().hash(&mut all);
         }
-        for number in self.colour {
+        for number in self.ring.into_iter().flatten() {
             number.to_bits().hash(&mut all);
         }
         CommitCounter::from(all.finish() as usize)
@@ -592,15 +664,28 @@ impl RenderElement<GlesRenderer> for Shaded {
     ) -> Result<(), GlesError> {
         let mut shape = self.shape;
         shape.area.loc -= to.loc.to_f64();
-        let [red, green, blue, cover] = self.colour;
-        let colour = UniformValue::_4f(red * cover, green * cover, blue * cover, cover);
+        let covered = |[red, green, blue, cover]: [f32; 4]| {
+            UniformValue::_4f(red * cover, green * cover, blue * cover, cover)
+        };
+        let [first, middle, last] = self.ring.map(covered);
         let one = |name, value: f64| uniform(name, UniformValue::_1f(value as f32));
-        let mut uniforms = vec![uniform("colour", colour)];
+        let mut uniforms = vec![uniform("colour", first)];
         uniforms.extend(shape.uniforms());
         let program = match self.shade {
-            Shade::Border { mut hole, inner } => {
+            Shade::Border {
+                mut hole,
+                inner,
+                angle,
+            } => {
                 hole.loc -= to.loc.to_f64();
-                uniforms.extend([uniform("hole", four(hole)), one("inner", inner)]);
+                let across = UniformValue::_2f(angle.cos() as f32, angle.sin() as f32);
+                uniforms.extend([
+                    uniform("middle", middle),
+                    uniform("last", last),
+                    uniform("across", across),
+                    uniform("hole", four(hole)),
+                    one("inner", inner),
+                ]);
                 &self.effects.border
             }
             Shade::Shadow { range, power } => {

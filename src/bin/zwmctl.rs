@@ -14,12 +14,15 @@ Controls zestwm.
 Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
 
   activewindow                  The window with focus
+  app-shortcuts                 Global shortcuts that programs asked for
   binds                         Keyboard shortcuts
+  captures                      Screens and windows that programs record or share
   clients                       Windows
   configerrors                  Mistakes in the settings file
   cursorpos                     Place of the pointer
-  events                        Print changes of windows, workspaces and screens
-                                until it is stopped
+  devices                       Keyboards, mice, pens and touch screens
+  events                        Print changes of windows, workspaces, screens and
+                                captures until it is stopped
   getoption ID                  One setting
   instances                     Sessions of zestwm that run
   keyword ID VALUE              Change a setting until the next reload
@@ -54,24 +57,43 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
                                 to the other one
   dispatch focus-monitor NAME   Go to a screen
   dispatch fullscreen [WINDOW]  Fullscreen on or off
+  dispatch map-device NAME SCREEN
+                                Let a pen tablet or a touch screen cover a
+                                screen, main or all, until it is removed
   dispatch move WINDOW X Y      Move a floating window
   dispatch move-left            Move the window with focus. Also -right, -up, -down
   dispatch move-to-workspace NUMBER [WINDOW]
                                 Move a window to a workspace
+  dispatch next-tab             Go to the next tab
   dispatch pick-colour          Pick a colour and copy it
+  dispatch put-aside [WINDOW]   Put a window aside
   dispatch resize WINDOW W H    Resize a floating window
   dispatch screens on|off       Turn the screens on or off. A key or the mouse
                                 turns them on again
+  dispatch shortcuts            Take the shortcuts back from a program, or give
+                                them to it
   dispatch terminal             Open a terminal
+  dispatch turn-aside           Show or hide the window that was put aside
+  dispatch turn-tab             Put the window into a tab with the one before, or
+                                take it out
   dispatch workspace NUMBER     Go to a workspace
 
   input point X Y               Put the pointer at a place
   input push X Y                Move the pointer
-  input click BUTTON            Also press and release. BUTTON is left, right
-                                or middle
+  input click BUTTON            BUTTON is left, right or middle
+  input press BUTTON            Hold a button
+  input release BUTTON          Let go of a button
   input scroll STEPS            Turn the wheel
   input key KEYS                Strike a key, such as Super+Return
   input type TEXT               Type letters
+  input pen near X Y            Bring a pen close to the tablet. Also move X Y
+                                [PRESSURE], down, up, press, release and away
+  input touch down FINGER X Y   Put a finger on the screen. Also move FINGER X Y
+                                and up FINGER
+  input pad press BUTTON        Press a button of the tablet. Also release BUTTON,
+                                ring NUMBER DEGREES, strip NUMBER PLACE,
+                                dial NUMBER STEPS and away
+  input swipe FINGERS X Y       Swipe on a touchpad
 
 WINDOW is the id from clients. Without it, the window with focus is used.
 input works in a session started with zestwm --headless.

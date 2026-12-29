@@ -1,4 +1,5 @@
 use crate::control::close;
+use crate::memory::hide_drivers;
 use crate::session::is_done_soon;
 use crate::state::State;
 use crate::text;
@@ -246,11 +247,10 @@ pub(crate) fn run_last(command: Option<String>) {
     let Some(command) = command else {
         return;
     };
-    let started = Command::new("sh")
-        .args(["-c", &command])
-        .stdin(Stdio::null())
-        .spawn();
-    match started {
+    let mut last = Command::new("sh");
+    last.args(["-c", &command]).stdin(Stdio::null());
+    hide_drivers(&mut last);
+    match last.spawn() {
         Ok(mut child) => {
             is_done_soon(&mut child);
         }

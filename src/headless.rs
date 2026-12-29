@@ -2,7 +2,7 @@ use crate::buffers::Buffers;
 use crate::control;
 use crate::displays::{Hdr, Mode as Wanted, Placed, Screen, Shape};
 use crate::graphics::turned;
-use crate::hdr::{self, Canvas, Glow, Panel};
+use crate::hdr::{self, Canvas, Finish, Glow, Panel};
 use crate::lens::font;
 use crate::monitors::{Name, Shown};
 use crate::render::{BACKGROUND, Viewer, photograph};
@@ -96,6 +96,7 @@ impl Head {
                 is_preferred: true,
             }],
             can_vrr: false,
+            can_tear: false,
             can_hdr: true,
         }
     }
@@ -112,6 +113,7 @@ impl Head {
         Shown {
             transform: turned(placed.rotation),
             is_main: placed.is_main,
+            profile: placed.profile.clone(),
             spaces: placed.workspaces.clone(),
             ..Shown::plain(&placed.name, self.mode, placed.scale, placed.area)
         }
@@ -156,12 +158,23 @@ impl Headless {
                 (texture, OutputDamageTracker::from_output(&monitor.output))
             }
         };
+        let ramp = state.ramp_on(name);
+        let finish = Finish {
+            glow,
+            ramp,
+            profile: state.profile_on(name),
+        };
         let mut states = None;
-        let elements = if let Some(glow) = glow {
-            let drawn = hdr::drawn(&mut head.canvas, renderer, elements, monitor, glow)?;
-            states = drawn.1;
-            drawn.0
+        let elements = if finish.is_needed() {
+            let drawn = hdr::drawn(&mut head.canvas, renderer, elements, monitor, finish);
+            if drawn.is_err() && glow.is_none() {
+                state.refuse_ramp_on(name);
+            }
+            let (elements, own) = drawn?;
+            states = own;
+            elements
         } else {
+            head.canvas = None;
             elements
         };
         let (texture, tracker) = &mut target;

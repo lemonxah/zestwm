@@ -1,18 +1,31 @@
 use crate::binds::{Keys, Shortcut};
 use crate::capture::{self, Captures};
+use crate::carried::Carried;
 use crate::colour::Colours;
 use crate::config::{self, Config};
 use crate::control::{Control, VARIABLE};
 use crate::cursor::Cursors;
 use crate::displays::Shared;
+use crate::extras::is_trusted;
+use crate::fingers::Fingers;
+use crate::gamma::Gamma;
 use crate::graphics::Graphics;
 use crate::headless::Headless;
 use crate::lock::Lock;
 use crate::looks::{Ghost, PanelLook};
+use crate::memory::{Tidy, hide_drivers};
 use crate::monitors::{Monitor, Name, Shown, Space};
 use crate::nested::Nested;
+use crate::pads::Pads;
+use crate::pager::Pagers;
+use crate::pens::Pens;
 use crate::picker::Picker;
+use crate::profiles::Profiles;
+use crate::registered::Registered;
+use crate::screens::Viewers;
 use crate::shutdown::{Shutdown, Started};
+use crate::tabs::Tabs;
+use crate::taskbars::Taskbars;
 use crate::text;
 use crate::tree::Area;
 use crate::windows::{Drag, Edges, Pane, Waiting};
@@ -22,6 +35,7 @@ use smithay::desktop::utils::{
     surface_presentation_feedback_flags_from_states, take_presentation_feedback_surface_tree,
 };
 use smithay::desktop::{LayerSurface, PopupManager, Window};
+use smithay::input::keyboard::KeymapFileId;
 use smithay::input::keyboard::{KeyboardHandle, Keycode};
 use smithay::input::pointer::{CursorIcon, CursorImageStatus, PointerHandle};
 use smithay::input::{Seat, SeatState};
@@ -36,12 +50,17 @@ use smithay::reexports::wayland_server::backend::{ClientData, ClientId, Disconne
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Display, DisplayHandle};
 use smithay::utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Size};
+use smithay::wayland::alpha_modifier::AlphaModifierState;
+use smithay::wayland::background_effect::BackgroundEffectState;
+use smithay::wayland::commit_timing::CommitTimingManagerState;
 use smithay::wayland::compositor::{
     CompositorClientState, CompositorState, get_parent, send_surface_state, with_states,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::dmabuf::DmabufState;
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
+use smithay::wayland::fifo::FifoManagerState;
+use smithay::wayland::fixes::FixesState;
 use smithay::wayland::foreign_toplevel_list::ForeignToplevelListState;
 use smithay::wayland::fractional_scale::{FractionalScaleManagerState, with_fractional_scale};
 use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
@@ -50,10 +69,15 @@ use smithay::wayland::image_capture_source::{
     ImageCaptureSourceState, OutputCaptureSourceState, ToplevelCaptureSourceState,
 };
 use smithay::wayland::image_copy_capture::ImageCopyCaptureState;
+use smithay::wayland::input_method::InputMethodManagerState;
+use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState;
 use smithay::wayland::output::OutputManagerState;
 use smithay::wayland::pointer_constraints::PointerConstraintsState;
+use smithay::wayland::pointer_gestures::PointerGesturesState;
+use smithay::wayland::pointer_warp::PointerWarpManager;
 use smithay::wayland::presentation::PresentationState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
+use smithay::wayland::security_context::SecurityContextState;
 use smithay::wayland::selection::data_device::DataDeviceState;
 use smithay::wayland::selection::ext_data_control::DataControlState;
 use smithay::wayland::selection::primary_selection::PrimarySelectionState;
@@ -62,9 +86,18 @@ use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
 use smithay::wayland::shm::ShmState;
+use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 use smithay::wayland::socket::ListeningSocketSource;
+use smithay::wayland::text_input::TextInputManagerState;
 use smithay::wayland::viewporter::ViewporterState;
+use smithay::wayland::virtual_keyboard::{VirtualKeyboardDevice, VirtualKeyboardManagerState};
+use smithay::wayland::virtual_pointer::VirtualPointerManagerState;
 use smithay::wayland::xdg_activation::XdgActivationState;
+use smithay::wayland::xdg_foreign::XdgForeignState;
+use smithay::wayland::xdg_system_bell::XdgSystemBellState;
+use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
+use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
+use smithay::wayland::xwayland_keyboard_grab::XWaylandKeyboardGrabState;
 use smithay::wayland::xwayland_shell::XWaylandShellState;
 use smithay::xwayland::{X11Surface, X11Wm};
 use std::collections::{HashMap, HashSet};
@@ -82,6 +115,7 @@ const HEARTBEAT: Duration = Duration::from_secs(1);
 #[derive(Default)]
 pub struct Client {
     pub compositor: CompositorClientState,
+    pub(crate) sandbox: Option<String>,
 }
 
 impl ClientData for Client {
@@ -123,6 +157,25 @@ pub struct Protocols {
     _viewporter: ViewporterState,
     _scale: FractionalScaleManagerState,
     _cursor: CursorShapeManagerState,
+    _gestures: PointerGesturesState,
+    pub(crate) inhibit: KeyboardShortcutsInhibitState,
+    pub(crate) foreign: XdgForeignState,
+    _text: TextInputManagerState,
+    _input_methods: InputMethodManagerState,
+    _virtual_keyboards: VirtualKeyboardManagerState,
+    _virtual_pointers: VirtualPointerManagerState,
+    _fifo: FifoManagerState,
+    _timing: CommitTimingManagerState,
+    _single_pixels: SinglePixelBufferState,
+    _alpha: AlphaModifierState,
+    _icons: XdgToplevelIconManager,
+    _tags: XdgToplevelTagManager,
+    _bell: XdgSystemBellState,
+    _sandboxes: SecurityContextState,
+    _warp: PointerWarpManager,
+    _x11_grabs: XWaylandKeyboardGrabState,
+    _background: BackgroundEffectState,
+    _fixes: FixesState,
 }
 
 pub struct State {
@@ -147,11 +200,21 @@ pub struct State {
     pub(crate) cursors: Cursors,
     pub nested: Option<Nested>,
     pub(crate) graphics: Option<Graphics>,
+    pub(crate) profiles: Profiles,
     pub(crate) headless: Option<Headless>,
     pub(crate) devices: Vec<Device>,
+    pub(crate) pads: Pads,
+    pub(crate) mapped: HashMap<String, String>,
+    pub(crate) pens: Pens,
+    pub(crate) fingers: Fingers,
+    pub(crate) swiped: Option<Point<f64, Logical>>,
+    pub(crate) carried: Option<Carried>,
+    pub(crate) typed_with: Option<VirtualKeyboardDevice>,
+    pub(crate) keymap: Option<KeymapFileId>,
+    pub(crate) tags: HashMap<WlSurface, String>,
     pub redraw: bool,
     pub config: Config,
-    pub(crate) displays: Shared,
+    pub displays: Shared,
     pub(crate) shortcuts: HashMap<Keys, Shortcut>,
     pub(crate) repeated: HashSet<Keys>,
     pub(crate) unlocked: HashSet<Keys>,
@@ -164,6 +227,8 @@ pub struct State {
     pub(crate) control: Option<Control>,
     pub(crate) windows_seen: u64,
     pub(crate) swallowed: HashSet<Keycode>,
+    pub(crate) held_shortcuts: HashMap<Keycode, String>,
+    pub registered: Registered,
     pub(crate) swallowed_buttons: HashSet<u32>,
     pub(crate) hovered: Option<Window>,
     pub(crate) drag: Option<Drag>,
@@ -183,6 +248,13 @@ pub struct State {
     pub(crate) ghosts: Vec<Ghost>,
     pub(crate) panel_looks: Vec<PanelLook>,
     pub(crate) colours: Colours,
+    pub(crate) gamma: Gamma,
+    has_moving_pointer: bool,
+    pub(crate) tabs: Tabs,
+    pub(crate) asides: u64,
+    pub(crate) taskbars: Taskbars,
+    pub(crate) pagers: Pagers,
+    pub(crate) viewers: Viewers,
     pub(crate) lock: Option<Lock>,
     pub(crate) awake: Vec<WlSurface>,
     pub(crate) socket: Option<OsString>,
@@ -190,6 +262,7 @@ pub struct State {
     pub(crate) picks: u64,
     pub(crate) started: Started,
     pub(crate) shutdown: Option<Shutdown>,
+    pub(crate) tidy: Tidy,
 }
 
 impl State {
@@ -201,6 +274,7 @@ impl State {
     ) -> Result<Self, String> {
         let handle = events.handle();
         let server = display.handle();
+        crate::pads::offer_tablets(&server);
         let config = Config::default();
         let shortcuts = config.keys()?;
         let mut seats = SeatState::new();
@@ -221,18 +295,22 @@ impl State {
             shm: ShmState::new::<Self>(&server, capture::FORMATS),
             seats,
             data: DataDeviceState::new::<Self>(&server),
-            clipboard: DataControlState::new::<Self, _>(&server, Some(&primary), |_| true),
-            capture: ImageCopyCaptureState::new::<Self>(&server),
-            monitor_sources: OutputCaptureSourceState::new::<Self>(&server),
-            window_sources: ToplevelCaptureSourceState::new::<Self>(&server),
-            windows: ForeignToplevelListState::new::<Self>(&server),
+            clipboard: DataControlState::new::<Self, _>(&server, Some(&primary), is_trusted),
+            capture: ImageCopyCaptureState::new_with_filter::<Self, _>(&server, is_trusted),
+            monitor_sources: OutputCaptureSourceState::new_with_filter::<Self, _>(
+                &server, is_trusted,
+            ),
+            window_sources: ToplevelCaptureSourceState::new_with_filter::<Self, _>(
+                &server, is_trusted,
+            ),
+            windows: ForeignToplevelListState::new_with_filter::<Self>(&server, is_trusted),
             _sources: ImageCaptureSourceState::new(),
             primary,
             dmabuf: DmabufState::new(),
             sync: None,
             x11: XWaylandShellState::new::<Self>(&server),
-            panels: WlrLayerShellState::new::<Self>(&server),
-            lock: SessionLockManagerState::new::<Self, _>(&server, |_| true),
+            panels: WlrLayerShellState::new_with_filter::<Self, _>(&server, is_trusted),
+            lock: SessionLockManagerState::new::<Self, _>(&server, is_trusted),
             idle: IdleNotifierState::new(&server, handle.clone()),
             activation: XdgActivationState::new::<Self>(&server),
             _idle_inhibit: IdleInhibitManagerState::new::<Self>(&server),
@@ -244,6 +322,25 @@ impl State {
             _viewporter: ViewporterState::new::<Self>(&server),
             _scale: FractionalScaleManagerState::new::<Self>(&server),
             _cursor: CursorShapeManagerState::new::<Self>(&server),
+            _gestures: PointerGesturesState::new::<Self>(&server),
+            inhibit: KeyboardShortcutsInhibitState::new::<Self>(&server),
+            foreign: XdgForeignState::new::<Self>(&server),
+            _text: TextInputManagerState::new::<Self>(&server),
+            _input_methods: InputMethodManagerState::new::<Self, _>(&server, is_trusted),
+            _virtual_keyboards: VirtualKeyboardManagerState::new::<Self, _>(&server, is_trusted),
+            _virtual_pointers: VirtualPointerManagerState::new::<Self, _>(&server, is_trusted),
+            _fifo: FifoManagerState::new::<Self>(&server),
+            _timing: CommitTimingManagerState::new::<Self>(&server),
+            _single_pixels: SinglePixelBufferState::new::<Self>(&server),
+            _alpha: AlphaModifierState::new::<Self>(&server),
+            _icons: XdgToplevelIconManager::new::<Self>(&server),
+            _tags: XdgToplevelTagManager::new::<Self>(&server),
+            _bell: XdgSystemBellState::new::<Self>(&server),
+            _sandboxes: SecurityContextState::new::<Self, _>(&server, is_trusted),
+            _warp: PointerWarpManager::new::<Self>(&server),
+            _x11_grabs: XWaylandKeyboardGrabState::new::<Self>(&server),
+            _background: BackgroundEffectState::new::<Self>(&server),
+            _fixes: FixesState::new::<Self>(&server),
         };
         let source = Generic::new(
             display,
@@ -280,8 +377,18 @@ impl State {
             cursors: Cursors::default(),
             nested: None,
             graphics: None,
+            profiles: Profiles::default(),
             headless: None,
             devices: Vec::new(),
+            pads: Pads::default(),
+            mapped: HashMap::new(),
+            pens: Pens::default(),
+            fingers: Fingers::default(),
+            swiped: None,
+            carried: None,
+            typed_with: None,
+            keymap: None,
+            tags: HashMap::new(),
             redraw: true,
             config,
             displays: Shared::default(),
@@ -297,6 +404,8 @@ impl State {
             control: None,
             windows_seen: 0,
             swallowed: HashSet::new(),
+            held_shortcuts: HashMap::new(),
+            registered: Registered::default(),
             swallowed_buttons: HashSet::new(),
             hovered: None,
             drag: None,
@@ -316,6 +425,13 @@ impl State {
             ghosts: Vec::new(),
             panel_looks: Vec::new(),
             colours: Colours::default(),
+            gamma: Gamma::default(),
+            has_moving_pointer: false,
+            tabs: Tabs::default(),
+            asides: 0,
+            taskbars: Taskbars::default(),
+            pagers: Pagers::default(),
+            viewers: Viewers::default(),
             lock: None,
             awake: Vec::new(),
             socket: None,
@@ -323,12 +439,14 @@ impl State {
             picks: 0,
             started: Started::default(),
             shutdown: None,
+            tidy: Tidy::default(),
         };
         state
             .handle
             .insert_source(Timer::from_duration(HEARTBEAT), |_, (), state| {
                 state.send_hidden_frames();
                 state.confirm_lock();
+                state.keep_tidy();
                 if state.changed_at() != state.read_at {
                     state.reload();
                 }
@@ -337,12 +455,23 @@ impl State {
             .map_err(text)?;
         state.offer_colours();
         state.offer_copies();
+        state.offer_gamma();
+        state.offer_tearing();
+        state.offer_taskbars();
+        state.offer_pagers();
+        state.offer_screens();
         state.resize(size, scale);
         Ok(state)
     }
 
     fn changed_at(&self) -> Option<SystemTime> {
         self.file.as_ref()?.metadata().ok()?.modified().ok()
+    }
+
+    pub(crate) fn tell_settings(&self) {
+        if let Some(tell) = &self.tell {
+            tell.tell();
+        }
     }
 
     pub(crate) fn reload(&mut self) {
@@ -365,9 +494,7 @@ impl State {
             eprintln!("zestwm: {problem}");
         }
         self.tell_reloaded();
-        if let Some(tell) = &self.tell {
-            tell.tell();
-        }
+        self.tell_settings();
     }
 
     pub fn configure(&mut self, config: Config) -> Result<(), String> {
@@ -378,10 +505,15 @@ impl State {
             keyboard
                 .set_xkb_config(self, config.keyboard.keymap())
                 .map_err(|error| format!("the keyboard layout: {error}"))?;
+            self.typed_with = None;
+            self.keymap = None;
         }
         keyboard.change_repeat_info(config.keyboard.repeat_rate, config.keyboard.repeat_delay);
+        self.profiles.forget();
+        self.pads.forget_codes();
         let had = std::mem::replace(&mut self.config, config);
         self.shortcuts = shortcuts;
+        self.registered.set_keys(&self.config.app_shortcuts);
         self.repeated = repeated;
         self.unlocked = unlocked;
         if had.windows.focus_follows_mouse != self.config.windows.focus_follows_mouse {
@@ -429,9 +561,9 @@ impl State {
             .env("WAYLAND_DISPLAY", socket)
             .env_remove("WAYLAND_SOCKET")
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
-            .env_remove(VARIABLE)
-            .envs(&self.config.environment)
-            .stdin(Stdio::null());
+            .env_remove(VARIABLE);
+        hide_drivers(&mut started);
+        started.envs(&self.config.environment).stdin(Stdio::null());
         if let Some(control) = &self.control {
             started.env(VARIABLE, &control.path);
         }
@@ -519,12 +651,12 @@ impl State {
         });
     }
 
-    fn panes_on(&self, monitor: &Name) -> impl Iterator<Item = &Pane> {
+    pub(crate) fn panes_on(&self, monitor: &Name) -> impl Iterator<Item = &Pane> {
         self.front_to_back()
             .filter(move |pane| self.monitor_of(pane.space).name == *monitor)
     }
 
-    fn unmanaged_on(&self, monitor: &Name) -> impl Iterator<Item = WlSurface> {
+    pub(crate) fn unmanaged_on(&self, monitor: &Name) -> impl Iterator<Item = WlSurface> {
         self.unmanaged
             .iter()
             .filter(move |surface| {
@@ -534,7 +666,8 @@ impl State {
             .filter_map(X11Surface::wl_surface)
     }
 
-    pub(crate) fn send_frames(&self, name: &Name) {
+    pub fn send_frames(&self, name: &Name) {
+        self.let_shown_on(name);
         let Some(monitor) = self.monitor_named(name) else {
             return;
         };
@@ -542,6 +675,9 @@ impl State {
         if self.active_monitor().name == *name
             && let CursorImageStatus::Surface(surface) = &self.cursor
         {
+            self.send_frame(surface, output);
+        }
+        if let Some((surface, _)) = self.picture_carried() {
             self.send_frame(surface, output);
         }
         if let Some(lock) = &self.lock {
@@ -564,6 +700,7 @@ impl State {
     }
 
     fn send_hidden_frames(&self) {
+        self.let_hidden_on();
         let is_locked = self.is_locked();
         for pane in &self.panes {
             if is_locked || !self.is_visible(pane) {
@@ -626,6 +763,9 @@ impl State {
             self.refresh_pointer();
         }
         self.tell_listeners();
+        self.tell_taskbars();
+        self.tell_pagers();
+        self.tell_screens();
         self.moment = self.now();
         self.finish_movements();
         if std::mem::take(&mut self.redraw) {
@@ -702,6 +842,31 @@ impl State {
         self.cursor = image;
         self.show_cursor();
         self.redraw_pointer();
+        self.move_pointer_picture();
+    }
+
+    fn next_pointer_picture(&self) -> Option<Duration> {
+        let CursorImageStatus::Named(icon) = &self.cursor else {
+            return None;
+        };
+        let scale = self.monitor_at(self.pointer_at).scale();
+        let pointer = self.cursors.pointer(*icon, scale);
+        pointer.at(self.now()).1.filter(|_| self.nested.is_none())
+    }
+
+    pub(crate) fn move_pointer_picture(&mut self) {
+        let next = self.next_pointer_picture();
+        let Some(next) = next.filter(|_| !self.has_moving_pointer) else {
+            return;
+        };
+        let timer = Timer::from_duration(next);
+        let added = self.handle.insert_source(timer, |_, (), state| {
+            state.redraw_pointer();
+            let next = state.next_pointer_picture();
+            state.has_moving_pointer = next.is_some();
+            next.map_or(TimeoutAction::Drop, TimeoutAction::ToDuration)
+        });
+        self.has_moving_pointer = added.is_ok();
     }
 }
 

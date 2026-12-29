@@ -1,6 +1,8 @@
 use crate::displays::Hdr;
-use crate::effects::{Effects, Light};
+use crate::effects::{Colours, Effects, Light};
+use crate::gamma::Ramp;
 use crate::monitors::Monitor;
+use crate::profiles::Cube;
 use crate::render::{BACKGROUND, Element};
 use crate::text;
 use smithay::backend::allocator::Fourcc;
@@ -393,7 +395,16 @@ pub(crate) struct Canvas {
     id: Id,
     size: Size<i32, Physical>,
     scale: f64,
-    glow: Glow,
+    glow: Option<Glow>,
+    ramp: Option<(Rc<Ramp>, GlesTexture)>,
+    profile: Option<(Rc<Cube>, GlesTexture)>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Finish {
+    pub glow: Option<Glow>,
+    pub ramp: Option<Rc<Ramp>>,
+    pub profile: Option<Rc<Cube>>,
 }
 
 pub struct Sheet {
@@ -402,7 +413,33 @@ pub struct Sheet {
     damage: DamageSnapshot<i32, Physical>,
     id: Id,
     size: Size<i32, Physical>,
-    gamut: [f32; 9],
+    gamut: Option<[f32; 9]>,
+    ramp: Option<GlesTexture>,
+    profile: Option<GlesTexture>,
+}
+
+fn keep<T>(
+    known: &mut Option<(Rc<T>, GlesTexture)>,
+    wanted: Option<Rc<T>>,
+    make: impl FnOnce(&T) -> Result<GlesTexture, String>,
+) -> Result<bool, String> {
+    if known.as_ref().map(|(own, _)| Rc::as_ptr(own)) == wanted.as_ref().map(Rc::as_ptr) {
+        return Ok(false);
+    }
+    *known = match wanted {
+        Some(wanted) => {
+            let texture = make(&wanted)?;
+            Some((wanted, texture))
+        }
+        None => None,
+    };
+    Ok(true)
+}
+
+impl Finish {
+    pub fn is_needed(&self) -> bool {
+        self.glow.is_some() || self.ramp.is_some() || self.profile.is_some()
+    }
 }
 
 impl Canvas {
@@ -410,7 +447,7 @@ impl Canvas {
         renderer: &mut GlesRenderer,
         size: Size<i32, Physical>,
         scale: f64,
-        glow: Glow,
+        glow: Option<Glow>,
     ) -> Result<Self, String> {
         let texture = renderer
             .create_buffer(Fourcc::Abgr16161616f, (size.w, size.h).into())
@@ -423,11 +460,27 @@ impl Canvas {
             size,
             scale,
             glow,
+            ramp: None,
+            profile: None,
         })
     }
 
-    pub fn fits(&self, size: Size<i32, Physical>, scale: f64, glow: Glow) -> bool {
+    pub fn fits(&self, size: Size<i32, Physical>, scale: f64, glow: Option<Glow>) -> bool {
         self.size == size && self.scale.to_bits() == scale.to_bits() && self.glow == glow
+    }
+
+    pub fn use_colours(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        ramp: Option<Rc<Ramp>>,
+        profile: Option<Rc<Cube>>,
+    ) -> Result<(), String> {
+        let has_other_ramp = keep(&mut self.ramp, ramp, |ramp| ramp.texture(renderer))?;
+        let has_other_profile = keep(&mut self.profile, profile, |cube| cube.texture(renderer))?;
+        if has_other_ramp || has_other_profile {
+            self.damage.add([Rectangle::from_size(self.size)]);
+        }
+        Ok(())
     }
 
     pub fn draw(
@@ -454,7 +507,9 @@ impl Canvas {
             damage: self.damage.snapshot(),
             id: self.id.clone(),
             size: self.size,
-            gamut: self.glow.output(),
+            gamut: self.glow.map(|glow| glow.output()),
+            ramp: self.ramp.as_ref().map(|(_, texture)| texture.clone()),
+            profile: self.profile.as_ref().map(|(_, texture)| texture.clone()),
         };
         Ok((sheet, states))
     }
@@ -465,17 +520,27 @@ pub(crate) fn drawn(
     renderer: &mut GlesRenderer,
     scene: Vec<Element>,
     monitor: &Monitor,
-    glow: Glow,
+    finish: Finish,
 ) -> Result<(Vec<Element>, Option<RenderElementStates>), String> {
-    let scene = match direct(scene) {
-        Ok(scene) => return Ok((scene, None)),
-        Err(scene) => scene,
+    let Finish {
+        glow,
+        ramp,
+        profile,
+    } = finish;
+    let profile = profile.filter(|_| glow.is_none());
+    let scene = match (&ramp, glow) {
+        (None, Some(_)) => match direct(scene) {
+            Ok(scene) => return Ok((scene, None)),
+            Err(scene) => scene,
+        },
+        _ => scene,
     };
     let (size, scale) = (monitor.shown_size(), monitor.scale());
     let mut own = match canvas.take() {
         Some(canvas) if canvas.fits(size, scale, glow) => canvas,
         _ => Canvas::new(renderer, size, scale, glow)?,
     };
+    own.use_colours(renderer, ramp, profile)?;
     let (sheet, states) = own.draw(renderer, &scene, BACKGROUND)?;
     *canvas = Some(own);
     Ok((vec![sheet.into()], Some(states)))
@@ -539,8 +604,17 @@ impl RenderElement<GlesRenderer> for Sheet {
         _: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
-        self.effects
-            .encode(frame, &self.texture, to, damage, self.gamut)
+        self.effects.finish(
+            frame,
+            &self.texture,
+            to,
+            damage,
+            Colours {
+                gamut: self.gamut,
+                ramp: self.ramp.as_ref(),
+                profile: self.profile.as_ref(),
+            },
+        )
     }
 }
 
@@ -683,9 +757,27 @@ mod tests {
         linear.powf(1.0 / 0.159_301_757_812_5) * BRIGHTEST
     }
 
-    fn shown(renderer: &mut GlesRenderer, colour: [f32; 4], glow: Glow) -> [f64; 3] {
+    fn codes(
+        renderer: &mut GlesRenderer,
+        colour: [f32; 4],
+        glow: Option<Glow>,
+        ramp: Option<Ramp>,
+    ) -> [u32; 3] {
+        let ramp = ramp.map(Rc::new);
+        let finish = Finish {
+            glow,
+            ramp,
+            profile: None,
+        };
+        finished(renderer, colour, finish)
+    }
+
+    fn finished(renderer: &mut GlesRenderer, colour: [f32; 4], finish: Finish) -> [u32; 3] {
         let size = Size::from((16, 16));
-        let mut canvas = Canvas::new(renderer, size, 1.0, glow).unwrap();
+        let mut canvas = Canvas::new(renderer, size, 1.0, finish.glow).unwrap();
+        canvas
+            .use_colours(renderer, finish.ramp, finish.profile)
+            .unwrap();
         let (sheet, _) = canvas.draw(renderer, &[], colour).unwrap();
         let mut texture: GlesTexture = renderer
             .create_buffer(Fourcc::Abgr2101010, (16, 16).into())
@@ -709,7 +801,104 @@ mod tests {
             .unwrap();
         let pixels = renderer.map_texture(&copy).unwrap();
         let pixel = u32::from_le_bytes(pixels[544..548].try_into().unwrap());
-        [0, 10, 20].map(|shift| nits(pixel >> shift & 1023))
+        [0, 10, 20].map(|shift| pixel >> shift & 1023)
+    }
+
+    fn shown(renderer: &mut GlesRenderer, colour: [f32; 4], glow: Glow) -> [f64; 3] {
+        codes(renderer, colour, Some(glow), None).map(nits)
+    }
+
+    #[test]
+    fn a_ramp_changes_the_drawn_colours() {
+        let mut renderer = match crate::headless::renderer() {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                eprintln!("not tested: {error}");
+                return;
+            }
+        };
+        let parts = [1.0, 0.6, 0.25];
+        let ramp = |size: usize| Some(Ramp::dimmed(size, parts));
+        for size in [2, 256, 1024, 4096] {
+            for grey in [0.0_f32, 0.1, 0.5, 1.0] {
+                let colour = [grey, grey, grey, 1.0];
+                let found = codes(&mut renderer, colour, None, ramp(size));
+                for (found, part) in found.into_iter().zip(parts) {
+                    let wanted = f64::from(grey) * part * 1023.0;
+                    assert!(
+                        (f64::from(found) - wanted).abs() < 1.5,
+                        "{found} is not {wanted}"
+                    );
+                }
+            }
+        }
+        let glow = Glow {
+            white: 200.0,
+            saturation: 1.0,
+            panel: Panel::usual(),
+        };
+        let parts = [0.6; 3];
+        for bright in [0.5_f32, 1.0, 1.5] {
+            let colour = [bright, bright, bright, 1.0];
+            let ramp = Some(Ramp::dimmed(256, parts));
+            let wanted = 200.0 * (f64::from(bright) * 0.6).powf(2.2);
+            for found in codes(&mut renderer, colour, Some(glow), ramp).map(nits) {
+                assert!(
+                    (found / wanted - 1.0).abs() < 0.02,
+                    "{found} is not {wanted}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_profile_changes_the_drawn_colours() {
+        let Ok(mut renderer) = crate::headless::renderer() else {
+            return;
+        };
+        let profile = Rc::new(Cube::wide(None));
+        for (colour, wanted) in [
+            ([200.0, 100.0, 50.0], [177.25, 99.94, 56.12]),
+            ([12.0, 200.0, 240.0], [113.03, 198.68, 238.01]),
+            ([128.0, 128.0, 128.0], [126.99, 127.0, 126.99]),
+            ([255.0, 255.0, 255.0], [255.0, 255.0, 255.0]),
+        ] {
+            let [red, green, blue] = colour.map(|part: f32| part / 255.0);
+            let finish = Finish {
+                profile: Some(profile.clone()),
+                ..Finish::default()
+            };
+            let found = finished(&mut renderer, [red, green, blue, 1.0], finish);
+            for (found, wanted) in found.into_iter().zip(wanted) {
+                let found = f64::from(found) * 255.0 / 1023.0;
+                assert!((found - wanted).abs() < 1.5, "{found} is not {wanted}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_ramp_draws_the_whole_sheet_again() {
+        let Ok(mut renderer) = crate::headless::renderer() else {
+            return;
+        };
+        let size = Size::from((16, 16));
+        let mut canvas = Canvas::new(&mut renderer, size, 1.0, None).unwrap();
+        let mut draw = |ramp: Option<Rc<Ramp>>| {
+            canvas.use_colours(&mut renderer, ramp, None).unwrap();
+            canvas.draw(&mut renderer, &[], BACKGROUND).unwrap().0
+        };
+        let ramp = Rc::new(Ramp::dimmed(256, [0.5; 3]));
+        let first = draw(Some(ramp.clone()));
+        let same = draw(Some(ramp));
+        assert!(
+            same.damage_since(1.0.into(), Some(first.current_commit()))
+                .is_empty()
+        );
+        let other = draw(Some(Rc::new(Ramp::dimmed(256, [0.4; 3]))));
+        let damage = other.damage_since(1.0.into(), Some(same.current_commit()));
+        assert_eq!(damage.to_vec(), [Rectangle::from_size(size)]);
+        let none = draw(None);
+        assert_ne!(none.current_commit(), other.current_commit());
     }
 
     #[test]

@@ -2,13 +2,15 @@ use crate::binds::{Action, Keys, Shortcut};
 use crate::displays::Displays;
 use crate::motion::Curve;
 use crate::picker::{Format, SIZES, ZOOMS};
+use crate::player::keys_in;
+use crate::rules::{self, Rule};
 use serde::Deserialize;
 use smithay::input::keyboard::{XkbConfig, xkb};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
 pub const GAPS: (i32, i32) = (0, 200);
 pub const BORDERS: (i32, i32) = (0, 50);
@@ -17,6 +19,7 @@ pub const OPACITIES: (i32, i32) = (10, 100);
 pub const PERCENTS: (i32, i32) = (0, 100);
 pub const SHADOW_RANGES: (i32, i32) = (1, 100);
 pub const FALLOFFS: (i32, i32) = (1, 8);
+pub const ANGLES: (i32, i32) = (0, 359);
 pub const BLUR_SIZES: (i32, i32) = (1, 20);
 pub const BLUR_PASSES: (i32, i32) = (1, 6);
 pub const NOISES: (i32, i32) = (0, 20);
@@ -24,7 +27,9 @@ pub const PACES: (i32, i32) = (20, 400);
 pub const DELAYS: (i32, i32) = (100, 2000);
 pub const RATES: (i32, i32) = (1, 100);
 pub const SPEEDS: (i32, i32) = (-100, 100);
+pub const FINGERS: (i32, i32) = (0, 5);
 const DISPLAYS: &str = "displays";
+const WINDOWS: &str = "window";
 
 pub type Change = (String, Option<toml_edit::Value>);
 
@@ -33,7 +38,9 @@ pub type Change = (String, Option<toml_edit::Value>);
 pub struct Config {
     pub terminal: String,
     pub windows: Windows,
+    pub gradient: Gradient,
     pub shadow: Shadow,
+    pub glow: Glow,
     pub blur: Blur,
     pub animations: Animations,
     pub panels: Panels,
@@ -42,8 +49,12 @@ pub struct Config {
     pub pointer: Pointer,
     pub shortcuts: BTreeMap<String, String>,
     pub commands: BTreeMap<String, String>,
+    pub app_shortcuts: BTreeMap<String, String>,
     pub startup: BTreeMap<String, String>,
     pub rules: BTreeMap<String, u32>,
+    pub window: Vec<Rule>,
+    pub devices: BTreeMap<String, String>,
+    pub pads: BTreeMap<String, String>,
     pub environment: BTreeMap<String, String>,
     pub displays: Displays,
 }
@@ -67,6 +78,25 @@ pub struct Windows {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Shadow {
+    pub enabled: bool,
+    pub range: i32,
+    pub falloff: i32,
+    pub opacity: i32,
+    pub colour: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Gradient {
+    pub enabled: bool,
+    pub middle: String,
+    pub end: String,
+    pub angle: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Glow {
     pub enabled: bool,
     pub range: i32,
     pub falloff: i32,
@@ -132,6 +162,8 @@ pub struct Keyboard {
     pub repeat_rate: i32,
     pub repeated_shortcuts: String,
     pub locked_shortcuts: String,
+    pub programs_take_shortcuts: bool,
+    pub bell: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -150,6 +182,8 @@ pub struct Pointer {
     pub acceleration: bool,
     pub natural_scroll: bool,
     pub tap: bool,
+    pub left_handed: bool,
+    pub swipe_fingers: i32,
 }
 
 impl Default for Pointer {
@@ -160,6 +194,8 @@ impl Default for Pointer {
             acceleration: true,
             natural_scroll: false,
             tap: true,
+            left_handed: false,
+            swipe_fingers: 3,
         }
     }
 }
@@ -200,6 +236,29 @@ impl Default for Shadow {
             falloff: 3,
             opacity: 73,
             colour: "#000000".into(),
+        }
+    }
+}
+
+impl Default for Gradient {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            middle: "#a8cbe2".into(),
+            end: "#a4caf5".into(),
+            angle: 45,
+        }
+    }
+}
+
+impl Default for Glow {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            range: 7,
+            falloff: 3,
+            opacity: 13,
+            colour: "#00d9fb".into(),
         }
     }
 }
@@ -290,6 +349,8 @@ impl Default for Keyboard {
             repeat_rate: 25,
             repeated_shortcuts: String::new(),
             locked_shortcuts: String::new(),
+            programs_take_shortcuts: true,
+            bell: String::new(),
         }
     }
 }
@@ -357,6 +418,10 @@ impl Config {
         within("shadow.range", config.shadow.range, SHADOW_RANGES)?;
         within("shadow.falloff", config.shadow.falloff, FALLOFFS)?;
         within("shadow.opacity", config.shadow.opacity, PERCENTS)?;
+        within("gradient.angle", config.gradient.angle, ANGLES)?;
+        within("glow.range", config.glow.range, SHADOW_RANGES)?;
+        within("glow.falloff", config.glow.falloff, FALLOFFS)?;
+        within("glow.opacity", config.glow.opacity, PERCENTS)?;
         within("blur.size", config.blur.size, BLUR_SIZES)?;
         within("blur.passes", config.blur.passes, BLUR_PASSES)?;
         within("blur.vibrancy", config.blur.vibrancy, PERCENTS)?;
@@ -371,17 +436,29 @@ impl Config {
         if let Some((app, _)) = config.rules.iter().find(|(_, number)| **number == 0) {
             return Err(format!("rules.{app}: workspaces start with 1"));
         }
+        config.window.iter().try_for_each(Rule::check)?;
         let is_name = |name: &str| !name.is_empty() && !name.contains(['=', '\0']);
         if let Some(name) = config.environment.keys().find(|name| !is_name(name)) {
             return Err(format!("environment: {name:?} is not a name"));
         }
+        for (name, keys) in config.pads.iter().filter(|(_, keys)| !keys.is_empty()) {
+            keys_in(keys).map_err(|error| format!("pads: {name}: {error}"))?;
+        }
         within("pointer.speed", config.pointer.speed, SPEEDS)?;
+        within(
+            "pointer.swipe-fingers",
+            config.pointer.swipe_fingers,
+            FINGERS,
+        )?;
         within("picker.zoom", config.picker.zoom, ZOOMS)?;
         within("picker.size", config.picker.size, SIZES)?;
         for text in [
             &config.windows.active,
             &config.windows.inactive,
+            &config.gradient.middle,
+            &config.gradient.end,
             &config.shadow.colour,
+            &config.glow.colour,
         ] {
             colour(text).ok_or_else(|| format!("{text} is not a colour such as #00d9fb"))?;
         }
@@ -419,19 +496,29 @@ impl Config {
         {
             return Err(format!("shortcuts.{name} is not known"));
         }
-        let actions = Action::ALL
-            .into_iter()
-            .map(|action| (self.keys_of(action), Shortcut::Action(action)))
-            .filter(|(keys, _)| !keys.is_empty());
+        let gives_way =
+            |action: &Action| action.gives_way() && !self.shortcuts.contains_key(action.name());
+        let (late, actions): (Vec<Action>, Vec<Action>) =
+            Action::ALL.into_iter().partition(gives_way);
+        let of = |action: Action| (self.keys_of(action), Shortcut::Action(action));
         let commands = self
             .commands
             .iter()
             .map(|(keys, command)| (keys.as_str(), Shortcut::Command(command.clone())));
+        let apps = self
+            .app_shortcuts
+            .iter()
+            .map(|(name, keys)| (keys.as_str(), Shortcut::App(name.clone())));
+        let own = actions.into_iter().map(of).chain(commands).chain(apps);
         let mut known = HashMap::new();
-        for (text, shortcut) in actions.chain(commands) {
-            if known.insert(Keys::read(text)?, shortcut).is_some() {
+        for (text, shortcut) in own {
+            let is_empty = text.is_empty() && !matches!(shortcut, Shortcut::Command(_));
+            if !is_empty && known.insert(Keys::read(text)?, shortcut).is_some() {
                 return Err(format!("{text} is used for two things"));
             }
+        }
+        for (text, shortcut) in late.into_iter().map(of) {
+            known.entry(Keys::read(text)?).or_insert(shortcut);
         }
         Ok(known)
     }
@@ -456,6 +543,14 @@ pub fn file() -> PathBuf {
         .join("zestwm/config.toml")
 }
 
+fn window_rules(document: &mut DocumentMut) -> Result<&mut ArrayOfTables, String> {
+    document
+        .entry(WINDOWS)
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+        .as_array_of_tables_mut()
+        .ok_or_else(|| "the rules for windows have to be sections [[window]]".into())
+}
+
 fn place<'a>(
     document: &'a mut DocumentMut,
     id: &'a str,
@@ -463,6 +558,16 @@ fn place<'a>(
     let Some((section, name)) = id.split_once('.') else {
         return Ok((document.as_table_mut(), id));
     };
+    if section == WINDOWS {
+        let (index, name) = name.split_once('.').ok_or("the rule has no such setting")?;
+        let index: usize = index.parse().map_err(|_| "there is no such rule")?;
+        let rules = window_rules(document)?;
+        if index == rules.len() {
+            rules.push(Table::new());
+        }
+        let rule = rules.get_mut(index).ok_or("there is no such rule")?;
+        return Ok((rule, name));
+    }
     match name.split_once('.').filter(|_| section == DISPLAYS) {
         Some((screen, name)) => {
             let displays = inside(document.as_table_mut(), section, true)?;
@@ -510,6 +615,13 @@ pub fn changed(text: &str, changes: &[Change]) -> Result<String, String> {
         .parse()
         .map_err(|error: toml_edit::TomlError| error.message().to_owned())?;
     for (id, wanted) in changes {
+        if let Some(index) = id.strip_prefix(rules::TABLE).and_then(|id| id.parse().ok()) {
+            let rules = window_rules(&mut document)?;
+            if index < rules.len() {
+                rules.remove(index);
+            }
+            continue;
+        }
         let (table, name) = place(&mut document, id)?;
         match (wanted, table.get_mut(name)) {
             (None, _) => {
@@ -605,6 +717,16 @@ mod tests {
             let error = Config::read(text).unwrap_err();
             assert!(error.contains(word), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn the_way_out_of_a_program_gives_way_to_own_commands() {
+        let config = Config::read("[commands]\n\"Super+Escape\" = \"true\"").unwrap();
+        let keys = config.keys().unwrap();
+        let own = keys.get(&Keys::read("Super+Escape").unwrap());
+        assert_eq!(own, Some(&Shortcut::Command("true".into())));
+        let twice = "[shortcuts]\nshortcuts = \"Super+E\"\n[commands]\n\"Super+E\" = \"true\"";
+        assert!(Config::read(twice).is_err());
     }
 
     #[test]
