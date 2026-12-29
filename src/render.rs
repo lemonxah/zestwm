@@ -447,12 +447,18 @@ impl State {
     }
 
     fn cursor_elements(&self, renderer: &mut GlesRenderer, monitor: &Monitor) -> Vec<Element> {
-        let scale = monitor.scale();
-        let at = self.pointer_at;
-        if !monitor.is_near(at) || self.fingers.hide_pointer {
+        if !monitor.is_near(self.pointer_at) {
             return Vec::new();
         }
-        let at = at - monitor.area.loc.to_f64();
+        self.cursor_in(renderer, View::of(monitor))
+    }
+
+    fn cursor_in(&self, renderer: &mut GlesRenderer, view: View) -> Vec<Element> {
+        if self.fingers.hide_pointer {
+            return Vec::new();
+        }
+        let scale = view.scale;
+        let at = self.pointer_at - view.loc.to_f64();
         match &self.cursor {
             CursorImageStatus::Surface(surface) => {
                 let at = at - hotspot(surface).to_f64();
@@ -476,19 +482,25 @@ impl State {
         }
     }
 
-    #[allow(clippy::unused_self)]
     pub(crate) fn window_alone(
         &self,
         renderer: &mut GlesRenderer,
         pane: &Pane,
         scale: f64,
+        has_pointer: bool,
     ) -> Vec<Element> {
         let view = View {
             loc: pane.origin() + pane.window.geometry().loc,
             scale,
         };
         let stance = Stance::still(pane.space);
-        let mut elements = draw_popups_of(renderer, pane, view, stance);
+        let is_under_pointer = self.window_under(self.pointer_at) == Some(&pane.window);
+        let mut elements = if has_pointer && is_under_pointer {
+            self.cursor_in(renderer, view)
+        } else {
+            Vec::new()
+        };
+        elements.extend(draw_popups_of(renderer, pane, view, stance));
         if let Some(surface) = surface_of(&pane.window) {
             let at = view.at(pane.origin());
             let drawn = draw_tree(renderer, &surface, at, scale, 1.0, Kind::Unspecified);

@@ -1,3 +1,4 @@
+mod capture;
 mod pointers;
 mod session;
 mod shortcuts;

@@ -245,7 +245,7 @@ impl State {
                 Subject::Window(id) => {
                     let mut panes = state.panes.iter();
                     let pane = panes.find(|pane| pane.id == *id).ok_or(gone)?;
-                    state.window_alone(renderer, pane, view.scale)
+                    state.window_alone(renderer, pane, view.scale, has_pointer)
                 }
             };
             let shot = Shot::whole(view.size, view.scale, Transform::Normal);
