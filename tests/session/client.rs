@@ -150,6 +150,7 @@ pub struct Seen {
     pub lists: Lists,
     pub keymap: String,
     pub handle: String,
+    pub token: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -132,6 +132,34 @@ fn a_tiled_window_is_carried_to_another_monitor() {
 }
 
 #[test]
+fn a_window_dropped_on_another_monitor_splits_the_window_there() {
+    let mut desk = two_monitors();
+    let mut app = App::new(&mut desk);
+    let (_, one) = app.open(&mut desk);
+    let (_, two) = app.open(&mut desk);
+    let (_, three) = app.open(&mut desk);
+    for window in [&one, &two] {
+        let number = space_on(&desk, "left");
+        desk.state.move_to_space(window, number);
+    }
+    app.settle(&mut desk);
+    let (first, second) = (desk.area(&one), desk.area(&two));
+    let grip = desk.area(&three).loc.to_f64() + Point::from((50.0, 50.0));
+    desk.point(grip.x, grip.y);
+    assert!(desk.state.start_drag(&three, LEFT_BUTTON, None));
+    let at = first.loc.to_f64() + Point::from((30.0, 30.0));
+    desk.point(at.x, at.y);
+    desk.state
+        .press(LEFT_BUTTON, ButtonState::Released, InputTime::now());
+    app.settle(&mut desk);
+    assert_eq!(desk.area(&two), second);
+    assert_eq!(desk.area(&three).loc, first.loc);
+    assert_eq!(desk.area(&one).loc.x, first.loc.x);
+    assert!(desk.area(&one).loc.y > first.loc.y);
+    assert_eq!(desk.focused(), three);
+}
+
+#[test]
 fn windows_move_between_workspaces_and_monitors() {
     let mut desk = two_monitors();
     let mut app = App::new(&mut desk);

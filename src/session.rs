@@ -1,5 +1,5 @@
 use crate::lens::font;
-use crate::shutdown::run_last;
+use crate::restart::{self, Last};
 use crate::state::State;
 use crate::text;
 use crate::{config, control};
@@ -81,28 +81,34 @@ fn end_services() {
 
 impl State {
     pub(crate) fn begin(&self, command: &[OsString]) {
-        let first = self.command(command);
+        let again = self.again();
+        let first = self.command(command).filter(|_| again.is_none());
         if self.graphics.is_none() {
-            first
-                .into_iter()
-                .for_each(|command| self.started.run(command));
+            first.map(|command| self.started.run(command));
+            if let Some(again) = again {
+                again.run(&self.started);
+            }
             return;
         }
         let Some(tell) = self.command(&["dbus-update-activation-environment"]) else {
             return;
         };
-        let startup = self.config.startup.values();
+        let startup = self.config.startup.iter();
         let programs: Vec<Command> = startup
-            .filter_map(|line| self.command(&["sh", "-c", line]))
+            .filter(|(name, _)| !self.is_replaced(name))
+            .filter_map(|(_, line)| self.command(&["sh", "-c", line]))
             .chain(first)
             .collect();
         let names: Vec<String> = self.config.environment.keys().cloned().collect();
         let started = self.started.clone();
         std::thread::spawn(move || {
             start_services(tell, &names);
-            programs
-                .into_iter()
-                .for_each(|command| started.run(command));
+            for command in programs {
+                started.run(command);
+            }
+            if let Some(again) = again {
+                again.run(&started);
+            }
         });
     }
 
@@ -183,25 +189,29 @@ impl State {
     }
 }
 
-pub fn run(command: Vec<OsString>) -> Result<(), String> {
+pub fn run(command: Vec<OsString>) -> Result<Last, String> {
     let (session, notifier) = LibSeatSession::new().map_err(|error| {
         format!("the screen and the keyboard are not free, start it from the login screen or a console: {error}")
     })?;
     let mut events: EventLoop<'static, State> = EventLoop::try_new().map_err(text)?;
     let display: Display<State> = Display::new().map_err(text)?;
     let mut state = State::new(&events, display, SIZE.into(), 1.0)?;
-    state.listen()?;
+    let before = restart::before();
+    state.listen_like(before.as_ref())?;
     if let (Some(folder), Some(display)) = (control::folder(), state.socket.clone()) {
         state.offer_control(&folder, &display)?;
     }
     state.offer_settings(config::file())?;
     state.start_graphics(&session)?;
     state.start_input(&session, notifier)?;
+    if let Some(before) = before {
+        state.take_up(before)?;
+    }
     state.start_x11(command);
     std::thread::spawn(font);
     let ended = events.run(None, &mut state, State::refresh).map_err(text);
-    let last = state.last_command();
+    let last = state.last();
     drop(state);
     end_services();
-    ended.map(|()| run_last(last))
+    ended.map(|()| last)
 }

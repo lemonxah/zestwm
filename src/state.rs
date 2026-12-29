@@ -20,10 +20,12 @@ use crate::pads::Pads;
 use crate::pager::Pagers;
 use crate::pens::Pens;
 use crate::picker::Picker;
+use crate::places::{Arrangement, Returning};
 use crate::profiles::Profiles;
+use crate::programs::Launch;
 use crate::registered::Registered;
 use crate::screens::Viewers;
-use crate::shutdown::{Shutdown, Started};
+use crate::shutdown::{Program, Shutdown, Started};
 use crate::tabs::Tabs;
 use crate::taskbars::Taskbars;
 use crate::text;
@@ -48,7 +50,7 @@ use smithay::reexports::calloop::{
 use smithay::reexports::input::Device;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::{Display, DisplayHandle};
+use smithay::reexports::wayland_server::{self, Display, DisplayHandle};
 use smithay::utils::{Clock, IsAlive, Logical, Monotonic, Physical, Point, Size};
 use smithay::wayland::alpha_modifier::AlphaModifierState;
 use smithay::wayland::background_effect::BackgroundEffectState;
@@ -194,6 +196,7 @@ pub struct State {
     pub unmanaged: Vec<X11Surface>,
     pub xwm: Option<X11Wm>,
     pub x11_display: Option<u32>,
+    pub(crate) x11_client: Option<wayland_server::Client>,
     pub cursor: CursorImageStatus,
     pub(crate) cursors: Cursors,
     pub nested: Option<Nested>,
@@ -260,6 +263,8 @@ pub struct State {
     pub(crate) picks: u64,
     pub(crate) started: Started,
     pub(crate) shutdown: Option<Shutdown>,
+    pub(crate) returning: Option<Returning>,
+    pub(crate) told_commands: HashMap<u32, (Program, Launch)>,
     pub(crate) tidy: Tidy,
 }
 
@@ -370,6 +375,7 @@ impl State {
             unmanaged: Vec::new(),
             xwm: None,
             x11_display: None,
+            x11_client: None,
             cursor: CursorImageStatus::default_named(),
             cursors: Cursors::default(),
             nested: None,
@@ -436,6 +442,8 @@ impl State {
             picks: 0,
             started: Started::default(),
             shutdown: None,
+            returning: None,
+            told_commands: HashMap::new(),
             tidy: Tidy::default(),
         };
         state
@@ -530,10 +538,20 @@ impl State {
     }
 
     pub fn listen(&mut self) -> Result<(), String> {
-        let source = ListeningSocketSource::new_auto().map_err(text)?;
+        self.listen_like(None)
+    }
+
+    pub(crate) fn listen_like(&mut self, before: Option<&Arrangement>) -> Result<(), String> {
+        let source = before
+            .and_then(|before| ListeningSocketSource::with_name(&before.socket).ok())
+            .map_or_else(ListeningSocketSource::new_auto, Ok)
+            .map_err(text)?;
         self.socket = Some(source.socket_name().to_owned());
         self.handle
             .insert_source(source, |stream, (), state| {
+                if state.is_restarting() {
+                    return;
+                }
                 if let Err(error) = state
                     .display
                     .insert_client(stream, Arc::new(Client::default()))
@@ -547,8 +565,7 @@ impl State {
 
     pub fn spawn<S: AsRef<OsStr>>(&self, command: &[S]) {
         self.command(command)
-            .into_iter()
-            .for_each(|command| self.started.run(command));
+            .and_then(|command| self.started.run(command));
     }
 
     pub(crate) fn command<S: AsRef<OsStr>>(&self, command: &[S]) -> Option<Command> {

@@ -1,5 +1,6 @@
 use crate::control::close;
 use crate::memory::hide_drivers;
+use crate::restart::Last;
 use crate::session::is_done_soon;
 use crate::state::State;
 use crate::text;
@@ -19,6 +20,7 @@ const SHOWN_AFTER: Duration = Duration::from_secs(1);
 const GIVEN_UP_AFTER: Duration = Duration::from_secs(60);
 const TOLD_AFTER: Duration = Duration::from_secs(2);
 const LEFT_AFTER: Duration = Duration::from_secs(7);
+const LEFT_BEFORE_A_RESTART: Duration = Duration::from_secs(15);
 
 pub(crate) struct Program {
     id: u32,
@@ -34,6 +36,7 @@ struct Course {
     windows: Option<usize>,
     since: Option<Instant>,
     is_told: bool,
+    is_restart: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +50,7 @@ enum Step {
 }
 
 pub(crate) struct Shutdown {
-    after: Option<String>,
+    after: Last,
     programs: Vec<Program>,
     course: Course,
     timer: RegistrationToken,
@@ -67,7 +70,11 @@ impl Program {
         })
     }
 
-    fn is_running(&self) -> bool {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn is_running(&self) -> bool {
         let mut ended = [PollFd::new(&self.process, PollFlags::IN)];
         matches!(poll(&mut ended, Some(&Timespec::default())), Ok(0))
     }
@@ -84,17 +91,22 @@ impl Started {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn run(&self, mut command: Command) {
+    pub fn run(&self, mut command: Command) -> Option<u32> {
         let name = command.get_program().to_string_lossy().into_owned();
         match command.spawn() {
             Ok(mut child) => {
+                let id = child.id();
                 let mut known = self.known();
                 known.retain(Program::is_running);
-                known.extend(Program::of(child.id()));
+                known.extend(Program::of(id));
                 drop(known);
                 std::thread::spawn(move || child.wait());
+                Some(id)
             }
-            Err(error) => eprintln!("zestwm: {name}: {error}"),
+            Err(error) => {
+                eprintln!("zestwm: {name}: {error}");
+                None
+            }
         }
     }
 }
@@ -106,6 +118,7 @@ impl Course {
                 windows: Some(windows),
                 since: Some(now),
                 is_told: false,
+                is_restart: self.is_restart,
             };
             return if windows > 0 {
                 Step::Wait
@@ -117,7 +130,12 @@ impl Course {
         let (told_after, telling, given_up_after, giving_up) = if windows > 0 {
             (SHOWN_AFTER, Step::ShowWindow, GIVEN_UP_AFTER, Step::GiveUp)
         } else if are_running {
-            (TOLD_AFTER, Step::EndPrograms, LEFT_AFTER, Step::End)
+            let left_after = if self.is_restart {
+                LEFT_BEFORE_A_RESTART
+            } else {
+                LEFT_AFTER
+            };
+            (TOLD_AFTER, Step::EndPrograms, left_after, Step::End)
         } else {
             return Step::End;
         };
@@ -142,6 +160,17 @@ impl Shutdown {
 
 impl State {
     pub(crate) fn shut_down(&mut self, after: Option<String>) -> Result<(), String> {
+        if self.is_restarting() {
+            return Err("zestwm restarts already".into());
+        }
+        self.leave_for(after.map_or(Last::Nothing, Last::Run))?;
+        for pane in &self.panes {
+            close(&pane.window);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn leave_for(&mut self, after: Last) -> Result<(), String> {
         let timer = self
             .handle
             .insert_source(Timer::from_duration(LOOK_AGAIN), |_, (), state| {
@@ -150,16 +179,21 @@ impl State {
             .map_err(text)?;
         let before = self.stop_shutdown();
         self.shutdown = Some(Shutdown {
+            course: Course {
+                is_restart: after == Last::Restart,
+                ..Course::default()
+            },
             after,
             programs: before.map(|before| before.programs).unwrap_or_default(),
-            course: Course::default(),
             timer,
         });
         self.remember_programs();
-        for pane in &self.panes {
-            close(&pane.window);
-        }
         Ok(())
+    }
+
+    pub(crate) fn is_restarting(&self) -> bool {
+        let mut shutdown = self.shutdown.iter();
+        shutdown.any(|shutdown| shutdown.after == Last::Restart)
     }
 
     fn stop_shutdown(&mut self) -> Option<Shutdown> {
@@ -169,6 +203,9 @@ impl State {
     }
 
     pub(crate) fn cancel_shutdown(&mut self) -> Result<(), String> {
+        if self.is_restarting() {
+            return Err("the windows are closed already, zestwm restarts".into());
+        }
         let stopped = self.stop_shutdown();
         stopped.map(drop).ok_or("there is no shutdown".into())
     }
@@ -177,7 +214,7 @@ impl State {
         self.shutdown.is_some()
     }
 
-    fn program_of(&self, window: &Window) -> Option<u32> {
+    pub(crate) fn program_of(&self, window: &Window) -> Option<u32> {
         match window.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 let client = toplevel.wl_surface().client()?;
@@ -194,12 +231,19 @@ impl State {
             .iter()
             .filter_map(|pane| self.program_of(&pane.window))
             .collect();
+        self.wait_for_programs(programs);
+    }
+
+    pub(crate) fn wait_for_programs(&mut self, programs: Vec<u32>) {
         if let Some(shutdown) = &mut self.shutdown {
             programs.into_iter().for_each(|id| shutdown.remember(id));
         }
     }
 
     fn go_on_with_shutdown(&mut self) -> TimeoutAction {
+        if self.is_restarting() && !self.panes.is_empty() {
+            self.cut_off();
+        }
         let windows = self.panes.len();
         let Some(shutdown) = &mut self.shutdown else {
             return TimeoutAction::Drop;
@@ -238,17 +282,17 @@ impl State {
         TimeoutAction::ToDuration(LOOK_AGAIN)
     }
 
-    pub(crate) fn last_command(&mut self) -> Option<String> {
-        self.shutdown.take()?.after
+    pub(crate) fn last(&mut self) -> Last {
+        self.shutdown
+            .take()
+            .map(|shutdown| shutdown.after)
+            .unwrap_or_default()
     }
 }
 
-pub(crate) fn run_last(command: Option<String>) {
-    let Some(command) = command else {
-        return;
-    };
+pub(crate) fn run_last(command: &str) {
     let mut last = Command::new("sh");
-    last.args(["-c", &command]).stdin(Stdio::null());
+    last.args(["-c", command]).stdin(Stdio::null());
     hide_drivers(&mut last);
     match last.spawn() {
         Ok(mut child) => {
@@ -295,13 +339,27 @@ mod tests {
     }
 
     #[test]
+    fn programs_get_more_time_before_a_restart() {
+        let start = Instant::now();
+        let mut course = Course {
+            is_restart: true,
+            ..Course::default()
+        };
+        assert_eq!(course.next(0, true, start), Step::EndBackground);
+        assert_eq!(course.next(0, true, start + 2 * SECOND), Step::EndPrograms);
+        assert_eq!(course.next(0, true, start + 14 * SECOND), Step::Wait);
+        assert_eq!(course.next(0, true, start + 15 * SECOND), Step::End);
+        assert_eq!(course.next(0, false, start + 3 * SECOND), Step::End);
+    }
+
+    #[test]
     fn programs_are_ended_and_never_zestwm_itself() {
         assert!(Program::of(std::process::id()).is_none());
         assert!(Program::of(0).is_none());
         let started = Started::default();
         let mut sleep = Command::new("sleep");
         sleep.arg("60");
-        started.run(sleep);
+        assert!(started.run(sleep).is_some());
         let mut program = started.known().pop().unwrap();
         assert!(program.is_running());
         program.end();

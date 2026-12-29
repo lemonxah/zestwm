@@ -3,7 +3,7 @@ use crate::hdr::{self, Canvas, Finish};
 use crate::lens::font;
 use crate::monitors::Name;
 use crate::render::{BACKGROUND, Viewer};
-use crate::shutdown::run_last;
+use crate::restart::{self, Last};
 use crate::state::State;
 use crate::text;
 use crate::{config, control};
@@ -160,7 +160,7 @@ impl State {
     }
 }
 
-pub fn run(command: Vec<OsString>) -> Result<(), String> {
+pub fn run(command: Vec<OsString>) -> Result<Last, String> {
     let attributes = WindowAttributes::default()
         .with_title(NAME)
         .with_surface_size(SIZE)
@@ -181,7 +181,8 @@ pub fn run(command: Vec<OsString>) -> Result<(), String> {
     let buffers = Buffers::of(nested.renderer());
     state.nested = Some(nested);
     state.offer_buffers(buffers)?;
-    state.listen()?;
+    let before = restart::before();
+    state.listen_like(before.as_ref())?;
     if let (Some(folder), Some(display)) = (control::folder(), state.socket.clone()) {
         state.offer_control(&folder, &display)?;
     }
@@ -194,10 +195,13 @@ pub fn run(command: Vec<OsString>) -> Result<(), String> {
             state.handle_window(event);
         })
         .map_err(text)?;
+    if let Some(before) = before {
+        state.take_up(before)?;
+    }
     state.start_x11(command);
     std::thread::spawn(font);
     let ended = events.run(None, &mut state, State::refresh).map_err(text);
-    let last = state.last_command();
+    let last = state.last();
     drop(state);
-    ended.map(|()| run_last(last))
+    ended.map(|()| last)
 }

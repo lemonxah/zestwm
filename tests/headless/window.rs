@@ -42,6 +42,10 @@ pub struct Window {
 
 impl Window {
     pub fn open(folder: &Path, display: &str, colour: [u8; 3]) -> Self {
+        Self::open_as(folder, display, colour, "test")
+    }
+
+    pub fn open_as(folder: &Path, display: &str, colour: [u8; 3], app: &str) -> Self {
         let stream = UnixStream::connect(folder.join(display)).unwrap();
         let connection = Connection::from_socket(stream).unwrap();
         let (globals, queue) = registry_queue_init::<Seen>(&connection).unwrap();
@@ -54,7 +58,7 @@ impl Window {
         let surface = compositor.create_surface(&own, ());
         let shell = shell.get_xdg_surface(&surface, &own, ());
         let toplevel = shell.get_toplevel(&own, ());
-        toplevel.set_app_id("test".into());
+        toplevel.set_app_id(app.into());
         surface.commit();
         let mut window = Self {
             seen: Seen::default(),
@@ -78,6 +82,15 @@ impl Window {
                 self.draw();
             }
         }
+    }
+
+    pub fn lives(&mut self) -> bool {
+        let lives = self.queue.roundtrip(&mut self.seen).is_ok();
+        if lives && let Some(serial) = self.seen.configured.take() {
+            self.shell.ack_configure(serial);
+            self.draw();
+        }
+        lives
     }
 
     pub fn draw(&mut self) {

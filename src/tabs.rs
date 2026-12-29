@@ -43,11 +43,18 @@ impl Tabs {
         Some(next).filter(|next| *next != window)
     }
 
-    fn join(&mut self, target: &Window, window: &Window) {
+    pub fn join(&mut self, target: &Window, window: &Window) {
         let mut groups = self.0.iter_mut();
         match groups.find(|group| group.iter().any(|tab| tab.window == *target)) {
             Some(group) => group.push(Tab::new(window)),
             None => self.0.push(vec![Tab::new(target), Tab::new(window)]),
+        }
+    }
+
+    pub fn sort_with(&mut self, window: &Window, order: impl Fn(&Window) -> usize) {
+        let mut groups = self.0.iter_mut();
+        if let Some(group) = groups.find(|group| group.iter().any(|tab| tab.window == *window)) {
+            group.sort_by_key(|tab| order(&tab.window));
         }
     }
 

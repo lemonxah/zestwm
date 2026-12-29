@@ -242,6 +242,11 @@ impl State {
             ("shutdown", [word]) if word == "cancel" => {
                 self.cancel_shutdown().map(|()| Value::Null)
             }
+            ("restart", []) => self.restart().map(|()| Value::Null),
+            ("restart", [word]) if word == "list" => Ok(self.told_of_returns()),
+            ("restart", [word, id, command @ ..]) if word == "with" && !command.is_empty() => {
+                self.remember_command(id, command).map(|()| Value::Null)
+            }
             ("shutdown", [word, command @ ..]) if word == "then" && !command.is_empty() => {
                 let command = Some(command.join(" "));
                 self.shut_down(command).map(|()| Value::Null)

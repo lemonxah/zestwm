@@ -108,6 +108,16 @@ def windows(machine, count):
     return until(machine, f"{count} windows", "clients", lambda known: len(known) == count)
 
 
+def go_to(machine, x, y):
+    for _ in range(12):
+        at = ask(machine, "cursorpos")
+        away = (x - at["x"], y - at["y"])
+        if max(map(abs, away)) < 15:
+            return
+        machine.move(*(round(way * 0.7) for way in away))
+    raise RuntimeError(f"the pointer does not get to {x} {y}")
+
+
 def basics(machine):
     begin(machine)
     time.sleep(0.5)
@@ -158,6 +168,25 @@ def basics(machine):
     used = ticks() - used
     assert used <= 6, f"{used} ticks in 3 s"
     step(machine, f"nothing is drawn when nothing changes ({used} ticks in 3 s)")
+
+    for count in (2, 3, 4):
+        machine.press("meta_l", "ret")
+        windows(machine, count)
+    big, above, small, last = sorted(ask(machine, "clients"), key=lambda window: window["id"])
+    assert big["height"] == 876 and small["width"] < 400 and last["width"] < 400, (big, small, last)
+    machine.picture("7-small")
+    go_to(machine, small["x"] + 200, small["y"] + 200)
+    machine.hold("key", "meta_l", True)
+    machine.hold("btn", "left", True)
+    go_to(machine, big["x"] + 500, big["y"] + 600)
+    machine.hold("btn", "left", False)
+    machine.hold("key", "meta_l", False)
+    places = {window["id"]: (window["x"], window["y"], window["width"], window["height"]) for window in ask(machine, "clients")}
+    quarters = [(12, 12, 782, 432), (806, 12, 782, 432), (12, 456, 782, 432), (806, 456, 782, 432)]
+    assert [places[window["id"]] for window in (big, above, small, last)] == quarters, places
+    time.sleep(0.8)
+    machine.picture("8-quarters")
+    step(machine, "a window dropped on another one splits it")
 
     machine.press("meta_l", "m")
     machine.wait("the session to end", "pgrep -x zestwm || echo ended", lambda output: output == "ended")
@@ -264,6 +293,100 @@ def console(machine):
         assert wanted in told.split("\n"), told
     assert machine.run("XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-active graphical-session.target") == "active"
     step(machine, "X11 programs and services of the user get the session")
+
+
+def restart(machine):
+    begin(machine, "echo 'again = \"date >> /tmp/starts\"' >> .config/zestwm/config.toml")
+    machine.plug(1, 1280, 720)
+    until(machine, "the second monitor", "monitors", lambda monitors: len(monitors) == 2)
+    machine.press("meta_l", "ret")
+    windows(machine, 1)
+    machine.press("meta_l", "ret")
+    windows(machine, 2)
+    control(machine, "dispatch exec xeyes")
+    known = windows(machine, 3)
+    eyes = next(window for window in known if window["x11"])
+    control(machine, f"dispatch float {eyes['id']}")
+    control(machine, f"dispatch move-to-workspace 4 {eyes['id']}")
+    machine.press("meta_l", "3")
+    machine.press("meta_l", "ret")
+    floating = next(window for window in windows(machine, 4) if window["workspace"] == 3)
+    for words in (f"float {floating['id']}", f"move {floating['id']} 200 150", f"resize {floating['id']} 700 400"):
+        control(machine, f"dispatch {words}")
+    machine.press("meta_l", "1")
+    list = ask(machine, "restart list")
+    assert sorted((window["class"], window["returns"]) for window in list) == [("XEyes", False)] + [("foot", True)] * 3, list
+    step(machine, "zwmctl tells which windows return")
+
+    process = machine.run("pgrep -x zestwm")
+    programs = lambda known: {window["pid"] for window in known}
+    machine.run("sudo cp /usr/bin/zestwm /tmp/works && printf '#!/bin/sh\nexit 1\n' | sudo tee /tmp/broken > /dev/null && sudo chmod 755 /tmp/broken && sudo mv /tmp/broken /usr/bin/zestwm")
+    refused = control(machine, "restart", check=False)
+    assert "does not start" in refused, refused
+    assert len(ask(machine, "clients")) == 4
+    step(machine, "a new version that does not start is refused and the windows stay")
+
+    machine.run("sudo mv /tmp/works /usr/bin/zestwm")
+    exe = f"sudo readlink /proc/{process}/exe"
+    assert machine.run(exe).endswith("(deleted)"), machine.run(exe)
+    about = "loginctl show-session $(loginctl show-seat seat0 -p ActiveSession --value) -p Id -p State -p Leader -p TTY"
+    login = machine.run(about)
+    told = "XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show-environment | grep DISPLAY= | sort"
+    names = machine.run(told)
+    kept = ("class", "workspace", "monitor", "x", "y", "width", "height", "floating", "focused")
+    places = lambda known: sorted(str([window[name] for name in kept]) for window in known)
+    feet = lambda: [window for window in ask(machine, "clients") if window["class"] == "foot"]
+    left = next(window["id"] for window in feet() if window["x"] == 12)
+    control(machine, f"dispatch focus {left}")
+    before = feet()
+    monitors = ask(machine, "monitors")
+    shells = "for id in $(pgrep -x foot); do readlink /proc/$(pgrep -P $id bash)/cwd; done | sort -u"
+    assert machine.run(shells) == "/home/tester", machine.run(shells)
+    time.sleep(1)
+    pictures = [machine.picture(f"1-before-{head}", head) for head in (0, 1)]
+    for turn in range(2):
+        old = programs(before)
+        started = time.monotonic()
+        control(machine, "restart")
+        after = until(machine, "the windows", "clients", lambda known: len(known) == 3 and not old & programs(known), 30)
+        step(machine, f"the windows are back after {time.monotonic() - started:.1f} s")
+        assert places(after) == places(before), (places(before), places(after))
+        assert ask(machine, "monitors") == monitors
+        assert machine.run("pgrep -x zestwm") == process
+        assert machine.run(exe) == "/usr/bin/zestwm", machine.run(exe)
+        assert machine.run(about) == login, (login, machine.run(about))
+        assert machine.run(told) == names, (names, machine.run(told))
+        machine.wait("the programs at the start", "wc -l < /tmp/starts", lambda output: output == str(turn + 2))
+        assert machine.run("XDG_RUNTIME_DIR=/run/user/1000 systemctl --user is-active graphical-session.target") == "active"
+        assert machine.run(shells) == "/home/tester", machine.run(shells)
+        time.sleep(1.5)
+        for head, picture in enumerate(pictures):
+            found = differences(picture, machine.picture(f"2-after-{turn}-{head}", head))
+            assert found < 1500, (turn, head, found)
+        before = after
+    step(machine, "the login, the names, the screens and the places are the same")
+
+    shown = machine.picture("3-shown")
+    machine.type("ls")
+    machine.press("ret")
+    time.sleep(0.6)
+    assert differences(shown, machine.picture("4-typed")) > 100
+    old = ask(machine, "cursorpos")
+    machine.move(60, 40)
+    assert ask(machine, "cursorpos") != old
+    active = "cat /sys/class/tty/tty0/active"
+    machine.press("ctrl", "alt", "f3")
+    machine.wait("the text console", active, lambda output: output == "tty3")
+    machine.press("ctrl", "alt", "f1")
+    machine.wait("the session", active, lambda output: output == "tty1")
+    time.sleep(1.2)
+    assert not close(colour(machine.picture("5-console"), 100, 600), (0, 0, 0))
+    step(machine, "the keyboard, the mouse and the text consoles work")
+
+    machine.press("meta_l", "m")
+    machine.wait("the session to end", "pgrep -x zestwm || echo ended", lambda output: output == "ended")
+    assert machine.run(f"{told} | grep -c WAYLAND || true") == "0"
+    step(machine, "Super+M ends the session")
 
 
 def pointer(machine):
@@ -545,7 +668,7 @@ def cards(machine):
     assert not log, log
 
 
-SCENARIOS = {scenario.__name__: scenario for scenario in (basics, monitors, console, pointer, capture, gamma, cards, devices)}
+SCENARIOS = {scenario.__name__: scenario for scenario in (basics, monitors, console, restart, pointer, capture, gamma, cards, devices)}
 
 
 def run(name, number, prepared):

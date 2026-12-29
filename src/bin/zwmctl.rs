@@ -32,6 +32,10 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   pick [FORMAT] [copy]          Pick a colour from the screen and print it.
                                 FORMAT is hex, rgb, hsl, hsv or cmyk
   reload                        Read the settings file again
+  restart                       Start zestwm again with the installed version and
+                                open the windows again where they were
+  restart list                  Which windows return after a restart, and how
+  restart with PID COMMAND      Use COMMAND for the windows of a program
   screenshot FILE [MONITOR]     Write a PNG picture of a screen. Without MONITOR,
                                 the one with the pointer is used
   share                         Choose a screen or a window and print it for

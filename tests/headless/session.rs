@@ -3,7 +3,7 @@ use std::fs::{self, File, Permissions};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,7 @@ pub struct Session {
     pub display: String,
     pub bus: String,
     program: Child,
+    out: BufReader<ChildStdout>,
     bus_program: Option<Child>,
 }
 
@@ -41,9 +42,9 @@ pub fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-fn first_line(from: impl Read) -> String {
+fn first_line(from: &mut impl BufRead) -> String {
     let mut line = String::new();
-    BufReader::new(from).read_line(&mut line).unwrap();
+    from.read_line(&mut line).unwrap();
     line.trim().to_owned()
 }
 
@@ -55,7 +56,7 @@ fn start_bus(folder: &Path) -> Option<(Child, String)> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let address = first_line(program.stdout.take()?);
+    let address = first_line(&mut BufReader::new(program.stdout.take()?));
     Some((program, address))
 }
 
@@ -89,10 +90,12 @@ impl Session {
             .stderr(File::create(&told).unwrap())
             .spawn()
             .unwrap();
-        let display = first_line(program.stdout.take().unwrap());
+        let mut out = BufReader::new(program.stdout.take().unwrap());
+        let display = first_line(&mut out);
         let session = Self {
             folder,
             display,
+            out,
             bus,
             program,
             bus_program,
@@ -164,6 +167,10 @@ impl Session {
         })
     }
 
+    pub fn id(&self) -> u32 {
+        self.program.id()
+    }
+
     pub fn messages(&self) -> String {
         fs::read_to_string(self.folder.join("messages")).unwrap()
     }
@@ -173,6 +180,7 @@ impl Session {
     }
 
     pub fn ends(&mut self) -> bool {
+        let _ = self.out.read_to_end(&mut Vec::new());
         until("the end", || self.program.try_wait().unwrap()).success()
     }
 }

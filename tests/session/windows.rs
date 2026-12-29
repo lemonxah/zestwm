@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::Lifetime;
 use zestwm::config::Config;
 use zestwm::lens::Image;
+use zestwm::monitors::middle;
 use zestwm::picker::{self, Picker, Wish};
 use zestwm::tree::{Area, Direction};
 use zestwm::windows::Mode;
@@ -607,6 +608,38 @@ fn a_tiled_window_is_resized_and_moved_with_the_mouse() {
     assert_eq!(desk.area(&first).loc.x, right.loc.x + 60);
     assert_eq!(desk.mode(&first), Mode::Tiled);
     assert_eq!(desk.focused(), first);
+}
+
+#[test]
+fn a_small_window_dropped_on_a_big_one_splits_it() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (big, first) = app.open(&mut desk);
+    let (_, second) = app.open(&mut desk);
+    let (_, third) = app.open(&mut desk);
+    let (last, fourth) = app.open(&mut desk);
+    let (whole, above, small) = (desk.area(&first), desk.area(&second), desk.area(&third));
+    assert!(small.size.w < above.size.w && small.size.h < whole.size.h);
+    let grip = middle(small);
+    desk.point(grip.x, grip.y);
+    assert!(desk.state.start_drag(&third, LEFT_BUTTON, None));
+    let low = whole.loc.y + whole.size.h * 3 / 4;
+    desk.point(middle(whole).x, f64::from(low));
+    desk.state
+        .press(LEFT_BUTTON, ButtonState::Released, InputTime::now());
+    app.settle(&mut desk);
+    assert_eq!(desk.area(&second), above);
+    let areas = [&first, &third, &second, &fourth].map(|window| desk.area(window));
+    assert_eq!(areas[0].loc, whole.loc);
+    assert_eq!(areas[1].loc, (whole.loc.x, small.loc.y).into());
+    assert_eq!(areas[3].loc, (above.loc.x, small.loc.y).into());
+    for area in areas {
+        assert!((area.size.w - above.size.w).abs() < 2, "{areas:?}");
+        assert!((area.size.h - above.size.h).abs() < 2, "{areas:?}");
+    }
+    assert_eq!(app.seen.sizes[big.id], inside(areas[0]));
+    assert_eq!(app.seen.sizes[last.id], inside(areas[3]));
+    assert_eq!(desk.focused(), third);
 }
 
 #[test]

@@ -592,6 +592,7 @@ impl XdgActivationHandler for State {
         let window = self.pane_of(&surface).map(|pane| pane.window.clone());
         if let Some(window) = window.filter(|_| about.timestamp.elapsed() < STILL_WANTED)
             && !self.is_locked()
+            && !self.is_just_back(&window)
         {
             self.show(&window);
         }

@@ -1,8 +1,10 @@
+use crate::aside::HIDDEN;
 use crate::config::colour;
 use crate::control::{close, names};
 use crate::focus::Focus;
 use crate::looks::{Look, Paint};
 use crate::monitors::{Monitor, Name};
+use crate::places::Place;
 use crate::rules::Rule;
 use crate::state::State;
 use crate::tabs::Stand;
@@ -524,15 +526,26 @@ impl State {
         })
     }
 
-    fn plan(&self, window: &Window, wants_fullscreen: bool) -> Pane {
-        let space = self.target(window, wants_fullscreen);
+    fn plan(&self, window: &Window, place: Option<&Place>, wants_fullscreen: bool) -> Pane {
+        let space = place.map_or_else(
+            || self.target(window, wants_fullscreen),
+            |place| place.space,
+        );
         let monitor = self.home_of(space);
         let screen = monitor.area;
         let border = self.config.windows.border;
-        let is_over = !wants_fullscreen && self.opens_over_fullscreen(window, space);
+        let is_over =
+            place.is_none() && !wants_fullscreen && self.opens_over_fullscreen(window, space);
         let rule = self.rule_for(window);
-        let floats = rule.floats().unwrap_or_else(|| wants_to_float(window));
-        let mut pane = if floats || is_over {
+        let floats = match place {
+            Some(place) => place.floats || wants_to_float(window),
+            None => rule.floats().unwrap_or_else(|| wants_to_float(window)),
+        };
+        let before = place.filter(|place| place.floats).map(Place::floating);
+        let before = before.filter(|area| !area.is_empty());
+        let mut pane = if let Some(area) = before {
+            Pane::new(window.clone(), Mode::Floating, area, border, monitor)
+        } else if floats || is_over {
             let content = match window.underlying_surface() {
                 WindowSurface::Wayland(_) => window.geometry().size,
                 WindowSurface::X11(surface) => surface.last_configure().size,
@@ -564,6 +577,13 @@ impl State {
         };
         pane.space = space;
         pane.rule = rule;
+        if let Some(place) = place {
+            if !place.floating().is_empty() {
+                pane.floats_at(place.floating());
+                pane.stands_on(place.base.into());
+            }
+            pane.aside = place.aside;
+        }
         if wants_fullscreen {
             pane.is_fullscreen = true;
             pane.area = screen;
@@ -571,17 +591,28 @@ impl State {
         pane
     }
 
+    fn opens_fullscreen(&self, window: &Window, place: Option<&Place>, asks: bool) -> bool {
+        match place {
+            Some(place) => asks || place.is_fullscreen,
+            None => self.rule_for(window).fullscreen.unwrap_or(asks),
+        }
+    }
+
     pub fn introduce(&self, window: &Window) {
         let wants_fullscreen = self
             .waiting
             .iter()
             .any(|waiting| waiting.window == *window && waiting.wants_fullscreen);
-        let wanted = self.rule_for(window).fullscreen;
-        let pane = self.plan(window, wanted.unwrap_or(wants_fullscreen));
+        let place = self.place_for(window).map(|(_, place)| place);
+        let wants_fullscreen = self.opens_fullscreen(window, place.as_ref(), wants_fullscreen);
+        let pane = self.plan(window, place.as_ref(), wants_fullscreen);
         let bounds = self.workarea(self.home_of(pane.space)).size;
         match window.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
-                let has_size = pane.is_fullscreen || pane.is_tiled() || pane.rule.size.is_some();
+                let has_size = pane.is_fullscreen
+                    || pane.is_tiled()
+                    || pane.rule.size.is_some()
+                    || place.is_some_and(|place| place.floats);
                 let size = has_size.then(|| pane.inside().size);
                 suggest(toplevel, size, bounds, pane.mode, pane.is_fullscreen);
                 toplevel.send_configure();
@@ -596,24 +627,42 @@ impl State {
                 .waiting
                 .iter()
                 .any(|waiting| waiting.window == *window && waiting.wants_fullscreen);
-        let wanted = self.rule_for(window).fullscreen;
-        let wants_fullscreen = wanted.unwrap_or(wants_fullscreen);
-        let mut pane = self.plan(window, wants_fullscreen);
+        let place = self.place_for(window);
+        let known = place.as_ref().map(|(_, place)| place);
+        let beside = known.and_then(|place| self.tab_beside(place));
+        let wants_fullscreen =
+            beside.is_none() && self.opens_fullscreen(window, known, wants_fullscreen);
+        let mut pane = self.plan(window, known, wants_fullscreen);
         self.waiting.retain(|waiting| waiting.window != *window);
+        if beside.is_some() {
+            pane.space = HIDDEN;
+        }
         let number = pane.space;
-        self.open_space(number);
+        if number != HIDDEN {
+            self.open_space(number);
+        }
+        if let Some((at, _)) = &place {
+            self.fill_place(*at, window);
+        }
         let is_elsewhere = number != self.active_monitor().space
             && self.parent_of(window).is_none()
             && self.space_by_rule(window) == Some(number);
         let (may_focus, goes_aside) = (
             pane.rule.focus != Some(false),
-            pane.rule.aside == Some(true),
+            place.is_none() && pane.rule.aside == Some(true),
         );
-        let takes_focus =
-            may_focus && !is_elsewhere && (wants_fullscreen || !self.is_covered(&pane));
+        let takes_focus = match &place {
+            Some((_, place)) => self.takes_focus_again(place, &pane),
+            None => may_focus && !is_elsewhere && (wants_fullscreen || !self.is_covered(&pane)),
+        };
         self.windows_seen += 1;
         pane.id = self.windows_seen;
-        if pane.is_tiled() {
+        let is_in_tree = pane.is_tiled() && number != HIDDEN;
+        let is_back = is_in_tree
+            && place
+                .as_ref()
+                .is_some_and(|(_, place)| self.return_to_tree(window, place));
+        if is_in_tree && !is_back {
             let beside = self.last_tiled_in(number).cloned();
             let bounds = self.workarea(self.monitor_of(number));
             let gap = self.config.windows.gap;
@@ -635,6 +684,12 @@ impl State {
             self.recent.insert(at, window.clone());
             self.arrange();
         }
+        if let Some((_, place)) = &place {
+            if let Some(beside) = &beside {
+                self.return_to_tabs(window, beside, place);
+            }
+            self.put_in_order(window, place);
+        }
         if goes_aside {
             self.put_aside(window);
         }
@@ -648,6 +703,7 @@ impl State {
         let had_focus = self.focused() == Some(window);
         let number = self.pane(window).map(|pane| pane.space);
         self.waiting.retain(|waiting| waiting.window != *window);
+        self.free_place(window);
         self.leave_window(window);
         let Some(at) = self.panes.iter().position(|pane| pane.window == *window) else {
             return;
@@ -1005,12 +1061,19 @@ impl State {
         let to = self.monitor_at(at).space;
         let other = self.window_under(at).cloned();
         let other = other.filter(|other| self.pane(other).is_some_and(Pane::is_tiled));
+        let bounds = self.workarea(self.monitor_of(to));
+        let gap = self.config.windows.gap;
         if to != from {
             self.put_in_space(&drag.window, to);
-        } else if let Some(other) = other.filter(|other| *other != drag.window)
-            && let Some(space) = self.space_mut(from)
+        }
+        if let Some(other) = other.filter(|other| *other != drag.window)
+            && let Some(space) = self.space_mut(to)
         {
-            space.tree.swap(&drag.window, &other);
+            if to != from {
+                space.tree.remove(&drag.window);
+            }
+            let at = at.to_i32_round();
+            space.tree.drop_on(&drag.window, &other, at, bounds, gap);
         }
         self.arrange();
         self.focus(Some(drag.window.clone()));

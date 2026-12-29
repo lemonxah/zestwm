@@ -8,6 +8,7 @@ mod lists;
 mod monitors;
 mod pointing;
 mod protocols;
+mod restart;
 mod shutdown;
 mod touching;
 mod windows;

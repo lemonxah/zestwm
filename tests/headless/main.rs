@@ -1,5 +1,6 @@
 mod capture;
 mod pointers;
+mod restart;
 mod session;
 mod shortcuts;
 mod window;

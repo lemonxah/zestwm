@@ -99,6 +99,11 @@ class Machine:
         for letter in text:
             self.press(letter)
 
+    def hold(self, kind, name, is_down):
+        data = {"key": {"type": "qcode", "data": name}} if kind == "key" else {"button": name}
+        self.ask("input-send-event", events=[{"type": kind, "data": {"down": is_down, **data}}])
+        time.sleep(0.05)
+
     def move(self, x=0, y=0):
         steps = max(1, (max(abs(x), abs(y)) + 99) // 100)
         for _ in range(steps):

@@ -26,7 +26,7 @@ check:
 test:
     cargo test --workspace --locked {{features}}
 
-[doc("Try the real session in virtual machines: just test-vm [basics] [monitors] [console] [pointer] [capture] [gamma] [cards] [devices]")]
+[doc("Try the real session in virtual machines: just test-vm [basics] [monitors] [console] [restart] [pointer] [capture] [gamma] [cards] [devices]")]
 test-vm *scenarios: build
     cd tests/vm && python3 run.py {{scenarios}}
 

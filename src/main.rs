@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
+use zestwm::restart::{self, Last};
 use zestwm::{config, headless, memory, nested, session};
 
 const USAGE: &str = "\
@@ -16,7 +17,7 @@ takes screenshots and sends keys and pointer movements. Every size is a monitor,
 1920x1080 without a size. The first line it prints is the name for
 zwmctl --instance.";
 
-fn start_headless(words: &[OsString]) -> Result<(), String> {
+fn start_headless(words: &[OsString]) -> Result<Last, String> {
     let (own, command) = match words.iter().position(|word| word == "--") {
         Some(at) => (&words[..at], words[at + 1..].to_vec()),
         None => (words, Vec::new()),
@@ -61,6 +62,7 @@ fn main() -> ExitCode {
         _ => {}
     }
     memory::prepare();
+    restart::prepare();
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -73,7 +75,7 @@ fn main() -> ExitCode {
     } else {
         session::run(command)
     };
-    match ended {
+    match ended.and_then(Last::run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("zestwm: {error}");

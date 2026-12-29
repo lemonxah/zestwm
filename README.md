@@ -101,7 +101,7 @@ While `zestwm` runs in a window, Alt takes the place of Super.
 | Alt+Tab | Go to the next window |
 | Super+Tab | Go to the window before |
 | Super+J | Put two windows beside or below each other |
-| Super+left button | Move a window. A tiled window follows the pointer and changes places with the one it is dropped on. Dropped elsewhere on the same screen, it goes back to its tile |
+| Super+left button | Move a window. A tiled window follows the pointer. The window it is dropped on is split along its longer side, and the dropped window gets the half at the pointer. Two windows that share one split change places instead. Dropped elsewhere on the same screen, it goes back to its tile |
 | Super+right button | Resize a window |
 
 The actions from Super+T to Super+Minus give way: if one of these keys has a command in `[commands]`, the command is used.
@@ -460,6 +460,34 @@ log-out = 'zestshell confirm --yes "Log out" --no Cancel "Log out?" && zwmctl sh
 ```
 
 If zestshell does not run, nothing is asked and the session goes on. `Super+M` still ends it.
+
+### Restart
+
+```
+zwmctl restart
+zwmctl restart list
+zwmctl restart with PID COMMAND
+```
+
+`restart` starts the installed version of `zestwm` in place of the running one, without the login screen. All programs with a window end and are started again. Their windows return to the same screen, workspace, place and size, also floating, fullscreen and in tabs.
+
+- Programs are not asked to close, so work that is not saved is lost
+- `restart list` shows the open windows, whether they return, and the command that is used
+- The command comes from the desktop entry of the program. If the running program is the one of the entry, it is started with the same arguments as before
+- Windows of programs without a desktop entry do not return, such as most games. `restart with` sets the command for the windows of a process. The command is used until the process ends, and also after the next restart
+- Programs open the documents and tabs that they restore themselves. Firefox restores its tabs after one restart, and shows the page Restore Session when another one follows soon after. With a higher `browser.sessionstore.max_resumed_crashes` in `about:config`, it restores them after that many restarts in a row
+- Windows of zestterm return with the same shells
+- The programs in `[startup]` are started again. Other programs without a window are not
+- Windows that open within 2 minutes take the places of the old windows. With several windows of one program, two can be swapped
+- The clipboard is empty afterwards
+- The restart is refused while the screen is locked, during a shutdown, and if the installed version does not start
+
+`zwmctl restart` does not ask whether you are sure. A shortcut that asks first:
+
+```toml
+[commands]
+"Super+Shift+R" = 'zestshell confirm --yes Restart --no Cancel "Restart zestwm?" && zwmctl restart'
+```
 
 ## Limits
 

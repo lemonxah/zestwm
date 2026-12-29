@@ -339,7 +339,7 @@ impl State {
         }
     }
 
-    fn choose_spaces(&mut self) {
+    pub(crate) fn choose_spaces(&mut self) {
         let wanted: Vec<(u32, Name)> = self
             .monitors
             .iter()
@@ -403,7 +403,7 @@ impl State {
         }
     }
 
-    fn make_space(&mut self, number: u32, home: &Name) {
+    pub(crate) fn make_space(&mut self, number: u32, home: &Name) {
         if let Some(space) = self.space_mut(number) {
             space.home.clone_from(home);
             return;

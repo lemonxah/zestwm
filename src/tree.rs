@@ -1,4 +1,5 @@
-use smithay::utils::{Logical, Rectangle};
+use serde::{Deserialize, Serialize};
+use smithay::utils::{Logical, Point, Rectangle};
 use std::cmp::Reverse;
 
 pub type Area = Rectangle<i32, Logical>;
@@ -14,7 +15,7 @@ pub enum Direction {
 const HALF: f64 = 0.5;
 const SMALLEST: f64 = 0.1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Split {
     SideBySide,
     Stacked,
@@ -33,6 +34,13 @@ impl Split {
         match self {
             Self::SideBySide => Self::Stacked,
             Self::Stacked => Self::SideBySide,
+        }
+    }
+
+    fn is_in_first_half(self, at: Point<i32, Logical>, area: Area) -> bool {
+        match self {
+            Self::SideBySide => at.x < area.loc.x + area.size.w / 2,
+            Self::Stacked => at.y < area.loc.y + area.size.h / 2,
         }
     }
 
@@ -70,7 +78,7 @@ impl Split {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum Node<T> {
     Leaf(T),
     Branch(Split, f64, Box<[Node<T>; 2]>),
@@ -91,7 +99,68 @@ pub struct Divider {
     length: i32,
 }
 
+struct Beside<T> {
+    split: Split,
+    share: f64,
+    child: usize,
+    others: Vec<T>,
+}
+
+impl<T> Node<T> {
+    fn mapped<U>(&self, to: &impl Fn(&T) -> Option<U>) -> Option<Node<U>> {
+        match self {
+            Self::Leaf(item) => to(item).map(Node::Leaf),
+            Self::Branch(split, share, children) => {
+                let [first, second] = &**children;
+                match (first.mapped(to), second.mapped(to)) {
+                    (Some(first), Some(second)) => {
+                        Some(Node::Branch(*split, *share, Box::new([first, second])))
+                    }
+                    (first, second) => first.or(second),
+                }
+            }
+        }
+    }
+}
+
 impl<T: Clone + PartialEq> Node<T> {
+    fn leaves(&self) -> Vec<T> {
+        match self {
+            Self::Leaf(item) => vec![item.clone()],
+            Self::Branch(_, _, children) => children.iter().flat_map(Self::leaves).collect(),
+        }
+    }
+
+    fn beside(&self, item: &T) -> Option<Beside<T>> {
+        let Self::Branch(split, share, children) = self else {
+            return None;
+        };
+        let is_item = |node: &Self| matches!(node, Self::Leaf(leaf) if leaf == item);
+        match children.iter().position(is_item) {
+            Some(child) => Some(Beside {
+                split: *split,
+                share: *share,
+                child,
+                others: children[1 - child].leaves(),
+            }),
+            None => children.iter().find_map(|child| child.beside(item)),
+        }
+    }
+
+    fn smallest_with(&mut self, items: &[T]) -> &mut Self {
+        let child = match self {
+            Self::Leaf(_) => None,
+            Self::Branch(_, _, children) => children.iter().position(|child| {
+                let own = child.leaves();
+                items.iter().all(|item| own.contains(item))
+            }),
+        };
+        match (child, self) {
+            (Some(child), Self::Branch(_, _, children)) => children[child].smallest_with(items),
+            (_, node) => node,
+        }
+    }
+
     fn last(&self) -> &T {
         match self {
             Self::Leaf(item) => item,
@@ -185,7 +254,7 @@ impl<T: Clone + PartialEq> Node<T> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tree<T> {
     root: Option<Node<T>>,
 }
@@ -196,7 +265,40 @@ impl<T> Default for Tree<T> {
     }
 }
 
+impl<T> Tree<T> {
+    pub fn mapped<U>(&self, to: impl Fn(&T) -> Option<U>) -> Tree<U> {
+        Tree {
+            root: self.root.as_ref().and_then(|root| root.mapped(&to)),
+        }
+    }
+}
+
 impl<T: Clone + PartialEq> Tree<T> {
+    pub fn graft(&mut self, item: &T, wanted: &Self) -> bool {
+        let Some(root) = &mut self.root else {
+            self.root = Some(Node::Leaf(item.clone()));
+            return true;
+        };
+        let Some(mut beside) = wanted.root.as_ref().and_then(|root| root.beside(item)) else {
+            return false;
+        };
+        let known = root.leaves();
+        beside.others.retain(|other| known.contains(other));
+        if beside.others.is_empty() {
+            return false;
+        }
+        let node = root.smallest_with(&beside.others);
+        let own = Node::Leaf(item.clone());
+        let old = std::mem::replace(node, own.clone());
+        let children = if beside.child == 0 {
+            [own, old]
+        } else {
+            [old, own]
+        };
+        *node = Node::Branch(beside.split, beside.share, Box::new(children));
+        true
+    }
+
     pub fn areas(&self, area: Area, gap: i32) -> Vec<(T, Area)> {
         let mut areas = Vec::new();
         if let Some(root) = &self.root {
@@ -223,6 +325,30 @@ impl<T: Clone + PartialEq> Tree<T> {
     pub fn swap(&mut self, one: &T, other: &T) {
         if let Some(root) = &mut self.root {
             root.exchange(one, other);
+        }
+    }
+
+    pub fn drop_on(&mut self, item: &T, target: &T, at: Point<i32, Logical>, area: Area, gap: i32) {
+        let Some(root) = &self.root else {
+            return;
+        };
+        if item == target || !root.leaves().contains(target) {
+            return;
+        }
+        let beside = root.beside(item);
+        if beside.is_some_and(|beside| beside.others == [target.clone()]) {
+            self.swap(item, target);
+            return;
+        }
+        self.remove(item);
+        let areas = self.areas(area, gap);
+        let own = areas.iter().find(|(known, _)| known == target);
+        if let (Some((_, own)), Some(root)) = (own, &mut self.root) {
+            let split = Split::fitting(*own);
+            root.divide(target, item, split);
+            if split.is_in_first_half(at, *own) {
+                root.exchange(item, target);
+            }
         }
     }
 
@@ -355,6 +481,34 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_window_splits_the_one_below_it() {
+        let dropped = |item: u32, target: u32, at: (i32, i32)| {
+            let mut tree = opened(4);
+            tree.drop_on(&item, &target, at.into(), screen(), GAP);
+            let mut areas = tree.areas(screen(), GAP);
+            areas.sort_by_key(|(item, _)| *item);
+            areas.into_iter().map(|(_, area)| area).collect::<Vec<_>>()
+        };
+        let [top, bottom] = [area(0, 0, 500, 300), area(0, 310, 500, 300)];
+        let [above, below] = [area(510, 0, 500, 300), area(510, 310, 500, 300)];
+        assert_eq!(dropped(3, 1, (400, 400)), [top, above, bottom, below]);
+        assert_eq!(dropped(3, 1, (400, 200)), [bottom, above, top, below]);
+        assert_eq!(dropped(4, 1, (10, 600)), [top, above, below, bottom]);
+        let before = opened(4).areas(screen(), GAP);
+        let before: Vec<Area> = before.into_iter().map(|(_, area)| area).collect();
+        let [first, second, third, fourth] = before[..] else {
+            panic!("{before:?}");
+        };
+        assert_eq!(dropped(3, 4, (900, 400)), [first, second, fourth, third]);
+        assert_eq!(dropped(4, 3, (520, 400)), [first, second, fourth, third]);
+        assert_eq!(dropped(3, 3, (520, 400)), before);
+        assert_eq!(dropped(3, 9, (520, 400)), before);
+        let [left, right] = [area(510, 0, 245, 300), area(765, 0, 245, 300)];
+        assert_eq!(dropped(3, 2, (600, 100)), [first, right, left, below]);
+        assert_eq!(dropped(3, 2, (900, 100)), [first, left, right, below]);
+    }
+
+    #[test]
     fn a_window_opens_beside_the_focused_one() {
         let mut tree = opened(2);
         tree.insert(&3, Some(&1), screen(), GAP);
@@ -480,5 +634,76 @@ mod tests {
         let areas = opened(3).areas(screen(), GAP);
         assert_eq!(neighbour(&areas, &1, Direction::Right, &[3, 2, 1]), Some(2));
         assert_eq!(neighbour(&areas, &1, Direction::Right, &[2, 3, 1]), Some(3));
+    }
+
+    fn arranged() -> Tree<u32> {
+        let mut tree = opened(5);
+        tree.swap(&1, &4);
+        tree.turn(&3);
+        let divider = tree.divider(&4, Split::SideBySide, 1, screen(), GAP);
+        tree.move_divider(&divider.unwrap(), 130);
+        tree
+    }
+
+    fn orders(items: &[u32]) -> Vec<Vec<u32>> {
+        let [first, rest @ ..] = items else {
+            return vec![Vec::new()];
+        };
+        let mut all = Vec::new();
+        for order in orders(rest) {
+            for at in 0..=order.len() {
+                let mut order = order.clone();
+                order.insert(at, *first);
+                all.push(order);
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn a_tree_grows_back_in_any_order() {
+        let wanted = arranged();
+        let items: Vec<u32> = wanted
+            .areas(screen(), GAP)
+            .iter()
+            .map(|(item, _)| *item)
+            .collect();
+        assert_eq!(items.len(), 5);
+        for order in orders(&items) {
+            let mut tree = Tree::default();
+            for (at, item) in order.iter().enumerate() {
+                let here = &order[..=at];
+                let shape = wanted.mapped(|item| here.contains(item).then_some(*item));
+                assert!(tree.graft(item, &shape), "{item} in {order:?}");
+                assert_eq!(tree, shape, "{order:?}");
+            }
+            assert_eq!(tree, wanted);
+        }
+    }
+
+    #[test]
+    fn a_tree_grows_back_around_new_items() {
+        let wanted = arranged();
+        let mut tree: Tree<u32> = Tree::default();
+        tree.insert(&9, None, screen(), GAP);
+        let only = wanted.mapped(|item| (*item == 2).then_some(2));
+        assert!(!tree.graft(&2, &only));
+        tree.insert(&2, None, screen(), GAP);
+        let both = wanted.mapped(|item| (*item == 2 || *item == 3).then_some(*item));
+        assert!(tree.graft(&3, &both));
+        let mut items: Vec<u32> = tree
+            .areas(screen(), GAP)
+            .iter()
+            .map(|(item, _)| *item)
+            .collect();
+        items.sort_unstable();
+        assert_eq!(items, [2, 3, 9]);
+    }
+
+    #[test]
+    fn a_tree_survives_being_written() {
+        let wanted = arranged();
+        let written = serde_json::to_string(&wanted).unwrap();
+        assert_eq!(serde_json::from_str::<Tree<u32>>(&written).unwrap(), wanted);
     }
 }

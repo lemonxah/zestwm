@@ -39,16 +39,22 @@ fn takes_keys(surface: &X11Surface) -> bool {
 
 impl State {
     pub fn start_x11(&mut self, command: Vec<OsString>) {
-        let started = XWayland::spawn(
-            &self.display,
-            None,
-            std::iter::empty::<(String, String)>(),
-            std::iter::empty::<String>(),
-            true,
-            Stdio::null(),
-            Stdio::null(),
-            |_| (),
-        );
+        let start = |number: Option<u32>| {
+            XWayland::spawn(
+                &self.display,
+                number,
+                std::iter::empty::<(String, String)>(),
+                std::iter::empty::<String>(),
+                true,
+                Stdio::null(),
+                Stdio::null(),
+                |_| (),
+            )
+        };
+        let before = self.returning.as_ref();
+        let started = before
+            .and_then(|before| start(Some(before.arrangement.x11?)).ok())
+            .map_or_else(|| start(None), Ok);
         let (server, client) = match started {
             Ok(started) => started,
             Err(error) => {
@@ -57,6 +63,7 @@ impl State {
                 return;
             }
         };
+        self.x11_client = Some(client.clone());
         let mut command = Some(command);
         let waiting = self.handle.insert_source(server, move |event, (), state| {
             match event {

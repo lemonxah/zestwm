@@ -6,7 +6,7 @@ use crate::hdr::{self, Canvas, Finish, Glow, Panel};
 use crate::lens::font;
 use crate::monitors::{Name, Shown};
 use crate::render::{BACKGROUND, Viewer, photograph};
-use crate::shutdown::run_last;
+use crate::restart::{self, Last};
 use crate::state::State;
 use crate::text;
 use libloading::Library;
@@ -281,7 +281,7 @@ pub fn read_screens(words: &[String]) -> Result<Vec<Wanted>, String> {
         .collect()
 }
 
-pub fn run(screens: &[Wanted], file: PathBuf, command: Vec<OsString>) -> Result<(), String> {
+pub fn run(screens: &[Wanted], file: PathBuf, command: Vec<OsString>) -> Result<Last, String> {
     let mut events: EventLoop<'static, State> = EventLoop::try_new().map_err(text)?;
     let display: Display<State> = Display::new().map_err(text)?;
     let renderer = renderer()?;
@@ -297,7 +297,8 @@ pub fn run(screens: &[Wanted], file: PathBuf, command: Vec<OsString>) -> Result<
             .collect(),
     });
     state.offer_buffers(buffers)?;
-    state.listen()?;
+    let before = restart::before();
+    state.listen_like(before.as_ref())?;
     let name = state.socket.clone().unwrap_or_default();
     if let Some(folder) = control::folder() {
         state.offer_control(&folder, &name)?;
@@ -305,13 +306,17 @@ pub fn run(screens: &[Wanted], file: PathBuf, command: Vec<OsString>) -> Result<
     state.offer_settings(file)?;
     state.light_headless();
     state.warp_to_main();
-    println!("{}", name.to_string_lossy());
+    if let Some(before) = before {
+        state.take_up(before)?;
+    } else {
+        println!("{}", name.to_string_lossy());
+    }
     state.start_x11(command);
     std::thread::spawn(font);
     let ended = events.run(None, &mut state, State::refresh).map_err(text);
-    let last = state.last_command();
+    let last = state.last();
     drop(state);
-    ended.map(|()| run_last(last))
+    ended.map(|()| last)
 }
 
 #[cfg(test)]
