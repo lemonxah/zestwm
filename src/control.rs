@@ -1,6 +1,6 @@
 use crate::binds::{Action, Shortcut};
 use crate::config;
-use crate::extras::icon_of;
+use crate::icons::icon_of;
 use crate::monitors::keep_inside;
 use crate::picker::Wish;
 use crate::settings;

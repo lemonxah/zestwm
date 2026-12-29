@@ -95,7 +95,6 @@ use smithay::wayland::virtual_pointer::VirtualPointerManagerState;
 use smithay::wayland::xdg_activation::XdgActivationState;
 use smithay::wayland::xdg_foreign::XdgForeignState;
 use smithay::wayland::xdg_system_bell::XdgSystemBellState;
-use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
 use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 use smithay::wayland::xwayland_keyboard_grab::XWaylandKeyboardGrabState;
 use smithay::wayland::xwayland_shell::XWaylandShellState;
@@ -168,7 +167,6 @@ pub struct Protocols {
     _timing: CommitTimingManagerState,
     _single_pixels: SinglePixelBufferState,
     _alpha: AlphaModifierState,
-    _icons: XdgToplevelIconManager,
     _tags: XdgToplevelTagManager,
     _bell: XdgSystemBellState,
     _sandboxes: SecurityContextState,
@@ -333,7 +331,6 @@ impl State {
             _timing: CommitTimingManagerState::new::<Self>(&server),
             _single_pixels: SinglePixelBufferState::new::<Self>(&server),
             _alpha: AlphaModifierState::new::<Self>(&server),
-            _icons: XdgToplevelIconManager::new::<Self>(&server),
             _tags: XdgToplevelTagManager::new::<Self>(&server),
             _bell: XdgSystemBellState::new::<Self>(&server),
             _sandboxes: SecurityContextState::new::<Self, _>(&server, is_trusted),
@@ -457,6 +454,7 @@ impl State {
         state.offer_copies();
         state.offer_gamma();
         state.offer_tearing();
+        state.offer_icons();
         state.offer_taskbars();
         state.offer_pagers();
         state.offer_screens();

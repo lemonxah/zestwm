@@ -195,6 +195,38 @@ fn a_window_tells_its_icon_and_tag_and_has_one_pixel() {
 }
 
 #[test]
+fn an_icon_whose_picture_is_gone_too_early_does_not_end_the_program() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (opened, _) = app.open(&mut desk);
+    let own = app.queue.handle();
+    let icons: XdgToplevelIconManagerV1 = app.bind(1);
+    for size in [(32, 32), (48, 32)] {
+        let icon = icons.create_icon(&own, ());
+        let picture = app.buffer(size);
+        icon.add_buffer(&picture, 1);
+        icons.set_icon(&opened.toplevel, Some(&icon));
+        picture.destroy();
+        icon.destroy();
+        app.settle(&mut desk);
+    }
+    let icon = icons.create_icon(&own, ());
+    icon.set_name("battle.net".into());
+    icons.set_icon(&opened.toplevel, Some(&icon));
+    icon.destroy();
+    app.settle(&mut desk);
+    let name = |desk: &mut Desk| ask(desk, "clients").unwrap()[0]["icon"].clone();
+    assert!(name(&mut desk).is_null());
+    opened.surface.commit();
+    app.settle(&mut desk);
+    assert_eq!(name(&mut desk), "battle.net");
+    icons.set_icon(&opened.toplevel, None);
+    opened.surface.commit();
+    app.settle(&mut desk);
+    assert!(name(&mut desk).is_null());
+}
+
+#[test]
 fn an_input_method_writes_into_the_window_with_focus() {
     let mut desk = Desk::new();
     let mut app = App::new(&mut desk);

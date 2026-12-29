@@ -20,6 +20,7 @@ mod gestures;
 mod graphics;
 mod hdr;
 pub mod headless;
+mod icons;
 mod input;
 pub mod lens;
 mod lock;

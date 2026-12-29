@@ -15,7 +15,6 @@ use smithay::wayland::security_context::{
 };
 use smithay::wayland::xdg_foreign::{XdgForeignHandler, XdgForeignState};
 use smithay::wayland::xdg_system_bell::XdgSystemBellHandler;
-use smithay::wayland::xdg_toplevel_icon::{ToplevelIconCachedState, XdgToplevelIconHandler};
 use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagHandler;
 use smithay::wayland::xwayland_keyboard_grab::XWaylandKeyboardGrabHandler;
 use std::sync::Arc;
@@ -39,16 +38,6 @@ pub(crate) fn wants_blur(surface: &WlSurface) -> Option<bool> {
             .get::<BackgroundEffectSurfaceCachedState>();
         let region = own.current().blur_region.as_ref();
         region.map(|region| !region.rects.is_empty())
-    })
-}
-
-pub(crate) fn icon_of(surface: &WlSurface) -> Option<String> {
-    with_states(surface, |states| {
-        if !states.cached_state.has::<ToplevelIconCachedState>() {
-            return None;
-        }
-        let mut own = states.cached_state.get::<ToplevelIconCachedState>();
-        own.current().icon_name().map(str::to_owned)
     })
 }
 
@@ -76,8 +65,6 @@ impl XdgForeignHandler for State {
         &mut self.protocols.foreign
     }
 }
-
-impl XdgToplevelIconHandler for State {}
 
 impl XdgToplevelTagHandler for State {
     fn set_tag(&mut self, toplevel: XdgToplevel, tag: String) {
