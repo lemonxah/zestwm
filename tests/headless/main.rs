@@ -9,7 +9,7 @@ use window::Window;
 const PLAIN: &str = "[windows]\nborder = 0\nouter-gap = 0\nrounding = 0\nopacity = 100\ninactive-opacity = 100\n[shadow]\nenabled = false\n[animations]\nenabled = false\n";
 const ORANGE: [u8; 3] = [230, 120, 20];
 const TEAL: [u8; 3] = [10, 150, 140];
-const MOST_OWN_MEMORY: u64 = 96 * 1024;
+const MOST_GROWTH: u64 = 80 * 1024;
 
 #[test]
 fn screens_are_drawn_and_the_session_ends() {
@@ -117,6 +117,8 @@ fn memory_stays_small_after_work() {
     let Some(session) = Session::start(&["1920x1080", "2560x1440", "1920x1080"], "") else {
         return;
     };
+    session.ask("monitors");
+    let before = session.settled("RssAnon:");
     for _ in 0..4 {
         let mut windows: Vec<Window> = (0..6)
             .map(|_| Window::open(&session.folder, &session.display, TEAL))
@@ -127,8 +129,9 @@ fn memory_stays_small_after_work() {
         session.picture("HEADLESS-2");
         windows.into_iter().for_each(Window::close);
     }
-    until("idle memory", || {
-        let own = session.status("RssAnon:");
-        (own < MOST_OWN_MEMORY).then_some(own)
-    });
+    let after = session.settled("RssAnon:");
+    assert!(
+        after < before + MOST_GROWTH,
+        "{before} kB before the work, {after} kB after it"
+    );
 }

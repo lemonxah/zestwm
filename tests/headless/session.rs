@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(20);
 const STEP: Duration = Duration::from_millis(20);
+const STILL: Duration = Duration::from_millis(2500);
+const SMALL: u64 = 1024;
 const NO_GRAPHICS: [&str; 2] = ["libEGL", "no graphics driver"];
 
 static NUMBER: AtomicU32 = AtomicU32::new(0);
@@ -149,6 +151,17 @@ impl Session {
         let line = status.lines().find(|line| line.starts_with(name)).unwrap();
         let mut words = line.split_whitespace();
         words.nth(1).unwrap().parse().unwrap()
+    }
+
+    pub fn settled(&self, name: &str) -> u64 {
+        let mut last = (self.status(name), Instant::now());
+        until("steady memory", || {
+            let now = self.status(name);
+            if now.abs_diff(last.0) > SMALL {
+                last = (now, Instant::now());
+            }
+            (last.1.elapsed() > STILL).then_some(now)
+        })
     }
 
     pub fn messages(&self) -> String {

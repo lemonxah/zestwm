@@ -478,7 +478,7 @@ just test
 just test-vm
 ```
 
-`just test` includes `tests/headless`, which starts `zestwm --headless` as a program of its own, with its own folder for sockets and its own D-Bus, opens windows in it and compares the pictures. These tests run without a graphics card and do not touch the running session. The test of the global shortcuts needs `dbus-daemon`; without it, it is left out. One test fails if the idle session has more than 96 MB of memory of its own.
+`just test` includes `tests/headless`, which starts `zestwm --headless` as a program of its own, with its own folder for sockets and its own D-Bus, opens windows in it and compares the pictures. These tests run without a graphics card and do not touch the running session. The test of the global shortcuts needs `dbus-daemon`; without it, it is left out. One test fails if the memory of the idle session grows by more than 80 MB after windows were opened and closed.
 
 `just test-vm` starts the session on the screens of virtual machines, and needs QEMU with KVM and ImageMagick. The first run downloads an image of Arch Linux to `target/vm`. `just test-vm console` runs one scenario.
 
@@ -490,7 +490,7 @@ just release --beta
 just release
 ```
 
-Each one picks the next version, tags it and pushes. GitHub Actions then runs the tests, builds the tarball and the Debian and RPM packages, and publishes them on the releases page. If one of them fails, nothing is published. A version such as `0.2.0` can be added, and `--dry-run` shows the next version without releasing it. Text in `pkg/notes/v<version>.md` becomes the release notes.
+Each one picks the next version, tags it and pushes. GitHub Actions then runs the tests, builds the tarball and the Debian and RPM packages, and publishes them on the releases page. If one of them fails, nothing is published. The next `just release` then uses the same version again and moves its tag to the new commit. It stops if the last release is still being built. A version such as `0.2.0` can be added, and `--dry-run` shows the next version without releasing it. Text in `pkg/notes/v<version>.md` becomes the release notes.
 
 - A stable release also goes to the AUR, after GitHub has published it. `just aur` does this step alone
 - `just ppa` signs the source package and uploads it to the [Ubuntu PPA](https://launchpad.net/~lemonxah/+archive/ubuntu/tools). `just ppa --rev 2` uploads the same version again
