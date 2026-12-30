@@ -70,6 +70,7 @@ smithay::backend::renderer::element::render_elements! {
 pub enum Viewer {
     Screen,
     Picture,
+    Preview(Option<i32>),
 }
 
 pub struct Picture {
@@ -1133,6 +1134,12 @@ impl State {
             }
         }
         for (panel, loc) in monitor.panels_on(layer) {
+            if let Viewer::Preview(by) = viewer
+                && by.is_some()
+                && self.owner_of(panel.wl_surface()) == by
+            {
+                continue;
+            }
             let origin = monitor.area.loc + loc;
             elements.extend(draw_popups(
                 renderer,

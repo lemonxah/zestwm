@@ -52,6 +52,7 @@ serde_json = "1.0.157"
 tokio = { version = "1.55.0", features = ["net", "rt", "sync", "time"] }
 toml_edit = { version = "0.25.22", features = ["serde"] }
 tracing-subscriber = { version = "0.3.20", default-features = false, features = ["env-filter", "fmt", "std"] }
+wayland-scanner = "0.31.11"
 x11rb = "0.14.0"
 xcursor = "0.3.10"
 zbus = { version = "6.9.0", default-features = false, features = ["proxy", "service", "tokio"] }

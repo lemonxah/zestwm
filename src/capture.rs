@@ -1,5 +1,6 @@
 use crate::control::names;
 use crate::monitors::Name;
+use crate::previews::{Preview, shrunk};
 use crate::render::{BACKGROUND, Element, Viewer};
 use crate::screencopy::{Copy, Reel};
 use crate::state::State;
@@ -7,7 +8,7 @@ use crate::text;
 use serde_json::{Value, json};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
-use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture};
 use smithay::backend::renderer::{Bind, ExportMem, Offscreen};
 use smithay::desktop::Window;
 use smithay::output::{Output, WeakOutput};
@@ -56,6 +57,7 @@ enum Subject {
 struct Known {
     session: Session,
     subject: Subject,
+    preview: Option<Preview>,
     drawn: Option<u64>,
     since: Instant,
     stream: Option<u64>,
@@ -74,6 +76,7 @@ pub struct Captures {
 struct View {
     monitor: Name,
     size: Size<i32, Physical>,
+    shown: Size<i32, Physical>,
     scale: f64,
     drawn: u64,
 }
@@ -96,7 +99,7 @@ impl Shot {
         }
     }
 
-    fn tracker(&self) -> OutputDamageTracker {
+    pub(crate) fn tracker(&self) -> OutputDamageTracker {
         OutputDamageTracker::new(self.size, self.scale, self.turn)
     }
 }
@@ -107,11 +110,6 @@ fn fill(
     elements: &[Element],
     shot: &Shot,
 ) -> Result<(), String> {
-    let format = with_buffer_contents(buffer, |_, _, about| about.format).map_err(text)?;
-    let order = match format {
-        Format::Argb8888 | Format::Xrgb8888 => Fourcc::Argb8888,
-        _ => Fourcc::Abgr8888,
-    };
     let mut texture: GlesTexture = renderer
         .create_buffer(Fourcc::Abgr8888, (shot.size.w, shot.size.h).into())
         .map_err(text)?;
@@ -119,13 +117,27 @@ fn fill(
     shot.tracker()
         .render_output(renderer, &mut target, 0, elements, BACKGROUND)
         .map_err(text)?;
+    read(renderer, &target, buffer, shot.part)
+}
+
+fn read(
+    renderer: &mut GlesRenderer,
+    target: &GlesTarget<'_>,
+    buffer: &WlBuffer,
+    part: Rectangle<i32, Buffer>,
+) -> Result<(), String> {
+    let format = with_buffer_contents(buffer, |_, _, about| about.format).map_err(text)?;
+    let order = match format {
+        Format::Argb8888 | Format::Xrgb8888 => Fourcc::Argb8888,
+        _ => Fourcc::Abgr8888,
+    };
     let copy = renderer
-        .copy_framebuffer(&target, shot.part, order)
+        .copy_framebuffer(target, part, order)
         .map_err(text)?;
     let pixels = renderer.map_texture(&copy).map_err(text)?;
     let filled = with_buffer_contents_mut(buffer, |start, length, about| {
         let number = |value: i32| usize::try_from(value).unwrap_or_default();
-        let row = number(shot.part.size.w * DEPTH).max(1);
+        let row = number(part.size.w * DEPTH).max(1);
         for (at, line) in pixels.chunks_exact(row).enumerate() {
             let offset = number(about.offset) + at * number(about.stride);
             if offset + row > length {
@@ -157,6 +169,12 @@ pub(crate) fn draw(
         .render_output(renderer, &mut target, 0, elements, BACKGROUND)
         .map_err(text)?;
     drawn.sync.wait().map_err(text)
+}
+
+pub(crate) fn copy_subject(from: &ImageCaptureSource, to: &ImageCaptureSource) {
+    if let Some(subject) = from.user_data().get::<Subject>().cloned() {
+        to.user_data().insert_if_missing_threadsafe(|| subject);
+    }
 }
 
 impl Captures {
@@ -191,13 +209,16 @@ impl State {
         sessions.chain(reels).collect()
     }
 
-    fn view(&self, subject: &Subject) -> Option<View> {
+    fn view(&self, subject: &Subject, preview: Option<Preview>) -> Option<View> {
+        let shown = |size| preview.map_or(size, |preview| preview.size(size));
         match subject {
             Subject::Monitor(output) => {
                 let monitor = self.monitor_with(&output.upgrade()?)?;
+                let size = monitor.shown_size();
                 Some(View {
                     monitor: monitor.name.clone(),
-                    size: monitor.shown_size(),
+                    size,
+                    shown: shown(size),
                     scale: monitor.scale(),
                     drawn: monitor.drawn,
                 })
@@ -206,21 +227,24 @@ impl State {
                 let pane = self.panes.iter().find(|pane| pane.id == *id)?;
                 let monitor = self.monitor_of(pane.space);
                 let size = pane.window.geometry().size;
+                let size = size.to_physical_precise_round(monitor.scale());
                 Some(View {
                     monitor: monitor.name.clone(),
-                    size: size.to_physical_precise_round(monitor.scale()),
+                    size,
+                    shown: shown(size),
                     scale: monitor.scale(),
-                    drawn: monitor.drawn,
+                    drawn: preview.map_or(monitor.drawn, |_| pane.commits),
                 })
             }
         }
     }
 
-    fn constraints(&self, size: Size<i32, Physical>) -> BufferConstraints {
+    fn constraints(&self, view: &View, preview: Option<Preview>) -> BufferConstraints {
+        let planes = self.captures.planes.as_ref();
         BufferConstraints {
-            size: (size.w, size.h).into(),
+            size: (view.shown.w, view.shown.h).into(),
             shm: FORMATS.to_vec(),
-            dma: self.captures.planes.clone(),
+            dma: planes.filter(|_| preview.is_none()).cloned(),
         }
     }
 
@@ -228,18 +252,20 @@ impl State {
         &mut self,
         subject: &Subject,
         view: &View,
+        preview: Option<Preview>,
         has_pointer: bool,
         buffer: &WlBuffer,
     ) -> Result<(), String> {
         let gone = "there is nothing to capture";
+        let viewer = preview.map_or(Viewer::Picture, |preview| Viewer::Preview(preview.by));
         self.with_renderer(|state, renderer| {
             let elements = match subject {
                 Subject::Monitor(_) => {
                     let monitor = state.monitor_named(&view.monitor).ok_or(gone)?;
                     if has_pointer {
-                        state.elements(renderer, monitor, Viewer::Picture)
+                        state.elements(renderer, monitor, viewer)
                     } else {
-                        state.scene(renderer, monitor, Viewer::Picture)
+                        state.scene(renderer, monitor, viewer)
                     }
                 }
                 Subject::Window(id) => {
@@ -249,7 +275,13 @@ impl State {
                 }
             };
             let shot = Shot::whole(view.size, view.scale, Transform::Normal);
-            draw(renderer, buffer, &elements, &shot)
+            if preview.is_none() {
+                return draw(renderer, buffer, &elements, &shot);
+            }
+            let mut picture = shrunk(renderer, &elements, &shot, view.shown)?;
+            let target = renderer.bind(&mut picture).map_err(text)?;
+            let all = Rectangle::from_size((view.shown.w, view.shown.h).into());
+            read(renderer, &target, buffer, all)
         })
     }
 
@@ -264,9 +296,10 @@ impl State {
                 continue;
             };
             let known = &self.captures.known[at];
-            let subject = known.subject.clone();
-            let drawn = known.drawn.filter(|_| known.since.elapsed() > STARTING);
-            let Some(view) = self.view(&subject) else {
+            let (subject, preview) = (known.subject.clone(), known.preview);
+            let has_started = preview.is_some() || known.since.elapsed() > STARTING;
+            let drawn = known.drawn.filter(|_| has_started);
+            let Some(view) = self.view(&subject, preview) else {
                 frame.fail(CaptureFailureReason::Stopped);
                 self.captures.known.remove(at);
                 continue;
@@ -276,18 +309,22 @@ impl State {
                 self.captures.waiting.push((session, frame));
                 continue;
             }
-            let size = (view.size.w, view.size.h).into();
+            let size = (view.shown.w, view.shown.h).into();
             let agreed = session.current_constraints();
             if agreed.is_none_or(|agreed| agreed.size != size) {
-                session.update_constraints(self.constraints(view.size));
+                session.update_constraints(self.constraints(&view, preview));
                 frame.fail(CaptureFailureReason::BufferConstraints);
                 continue;
             }
             self.captures.known[at].drawn = Some(view.drawn);
-            match self.capture(&subject, &view, session.draw_cursor(), &frame.buffer()) {
+            let has_pointer = session.draw_cursor();
+            match self.capture(&subject, &view, preview, has_pointer, &frame.buffer()) {
                 Ok(()) => {
                     let all = vec![Rectangle::from_size(size)];
                     frame.success(Transform::Normal, all, self.clock.now());
+                    if let (Subject::Window(id), Some(_)) = (&subject, preview) {
+                        self.let_previewed_on(*id);
+                    }
                 }
                 Err(error) => {
                     eprintln!("zestwm: {}: no picture: {error}", view.monitor);
@@ -299,7 +336,7 @@ impl State {
 
     pub(crate) fn drop_captures(&mut self) {
         let known = std::mem::take(&mut self.captures.known);
-        let is_there = |known: &Known| self.view(&known.subject).is_some();
+        let is_there = |known: &Known| self.view(&known.subject, None).is_some();
         self.captures.known = known.into_iter().filter(is_there).collect();
     }
 
@@ -344,15 +381,18 @@ impl ImageCopyCaptureHandler for State {
     }
 
     fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
-        let view = self.view(&self.subject_of(source)?)?;
-        Some(self.constraints(view.size))
+        let preview = Preview::of(source);
+        let view = self.view(&self.subject_of(source)?, preview)?;
+        Some(self.constraints(&view, preview))
     }
 
     fn new_session(&mut self, session: Session) {
-        if let Some(subject) = self.subject_of(&session.source()) {
+        let source = session.source();
+        if let Some(subject) = self.subject_of(&source) {
             self.captures.known.push(Known {
                 session,
                 subject,
+                preview: Preview::of(&source),
                 drawn: None,
                 since: Instant::now(),
                 stream: None,
@@ -363,7 +403,10 @@ impl ImageCopyCaptureHandler for State {
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
         let mut known = self.captures.known.iter();
         let goes_on = |known: &Known| {
-            known.session == *session && known.drawn.is_some() && known.stream.is_none()
+            known.session == *session
+                && known.preview.is_none()
+                && known.drawn.is_some()
+                && known.stream.is_none()
         };
         if let Some(at) = known.position(goes_on) {
             self.captures.known[at].stream = Some(self.captures.next_stream());

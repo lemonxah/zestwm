@@ -41,6 +41,7 @@ pub mod picker;
 mod places;
 mod player;
 mod portal;
+mod previews;
 mod profiles;
 mod programs;
 mod protocols;

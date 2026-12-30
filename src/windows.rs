@@ -91,6 +91,7 @@ pub struct Pane {
     pub(crate) is_stacked: bool,
     pub(crate) is_large: bool,
     pub(crate) tiles_again: bool,
+    pub(crate) commits: u64,
     base: Point<i32, Logical>,
     floating: Area,
     edges: Edges,
@@ -217,6 +218,7 @@ impl Pane {
             is_stacked: false,
             is_large: false,
             tiles_again: false,
+            commits: 0,
             floating: if mode == Mode::Floating {
                 area
             } else {

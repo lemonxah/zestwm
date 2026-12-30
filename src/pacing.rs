@@ -1,7 +1,7 @@
 use crate::monitors::Name;
 use crate::state::State;
 use crate::windows::surface_of;
-use smithay::desktop::PopupManager;
+use smithay::desktop::{PopupManager, Window};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::backend::ClientId;
@@ -114,6 +114,11 @@ impl State {
             .flat_map(with_popups)
             .collect();
         self.let_surfaces_on(&roots, self.clock.now());
+    }
+
+    pub(crate) fn let_window_on(&self, window: &Window) {
+        let roots = surface_of(window).map(with_popups).into_iter().flatten();
+        self.let_surfaces_on(&roots.collect::<Vec<_>>(), self.clock.now());
     }
 
     pub(crate) fn wait_for_the_time(&self, surface: &WlSurface) {

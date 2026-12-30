@@ -1,6 +1,7 @@
 mod capture;
 mod modes;
 mod pointers;
+mod previews;
 mod restart;
 mod session;
 mod shortcuts;

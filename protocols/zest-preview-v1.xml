@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="zest_preview_v1">
+  <interface name="zest_preview_manager_v1" version="1">
+    <description summary="makes sources of small pictures for a dialog"/>
+    <request name="destroy" type="destructor">
+      <description summary="destroys the manager, the sources stay"/>
+    </request>
+    <request name="create_source">
+      <description summary="makes a source with pictures of another source">
+        The pictures fit into the width and the height in pixels and keep their
+        proportions. They are never larger than those of the other source. They
+        do not show the panels of the process that asks. A session with this
+        source is not told as a capture.
+      </description>
+      <arg name="id" type="new_id" interface="ext_image_capture_source_v1"/>
+      <arg name="of" type="object" interface="ext_image_capture_source_v1"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+  </interface>
+</protocol>

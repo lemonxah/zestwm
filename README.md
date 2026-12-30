@@ -426,6 +426,8 @@ Programs with `wlr-gamma-control` (`zwlr_gamma_control_manager_v1`, version 1), 
 
 `grim` and other programs with `ext-image-copy-capture` or `wlr-screencopy` take pictures. `zwmctl screenshot FILE` does so without another program. `wayvr` shows the screens through `wlr-screencopy` and does not ask which screen to share.
 
+`protocols/zest-preview-v1.xml` is for dialogs that show what can be shared, such as the one of [zestportal](https://github.com/lemonxah/zestportal). It makes a capture source with small pictures of another source, without the panels of the process that asks. The pictures of a window on a hidden workspace go on as well. Programs in a sandbox do not get it.
+
 Screen sharing needs PipeWire, `xdg-desktop-portal`, `xdg-desktop-portal-wlr` and `slurp`. The package has the settings for them:
 
 - `share/xdg-desktop-portal/zestwm-portals.conf` chooses the portals
@@ -489,6 +491,7 @@ The socket is `$XDG_RUNTIME_DIR/zestwm/<display>.sock`, and its path is in `ZEST
 - `id` is the number of the capture. Each capture has another number
 - `monitor` is the name of the screen, or `window` the id of the window. The other one is `null`
 - `pid` is the process that gets the pictures. For a program that shares through a portal, it is the portal
+- Previews of `zest_preview_manager_v1` are not captures
 - One picture is not a capture. With `ext-image-copy-capture`, a capture starts when the program asks for the second picture and stops when its session ends. With `wlr-screencopy`, it starts with the second picture of a screen within 2 seconds and stops 2 to 3 seconds after the last one, or when the program ends
 - The events tell what changes after the connection. `zwmctl captures` shows the captures that run already
 

@@ -473,6 +473,7 @@ impl State {
             .map_err(text)?;
         state.offer_colours();
         state.offer_copies();
+        state.offer_previews();
         state.offer_gamma();
         state.offer_tearing();
         state.offer_icons();
@@ -730,6 +731,14 @@ impl State {
         }
     }
 
+    pub(crate) fn let_previewed_on(&self, id: u64) {
+        let hidden = |pane: &&Pane| pane.id == id && !self.is_visible(pane);
+        if let Some(pane) = self.panes.iter().find(hidden) {
+            self.let_window_on(&pane.window);
+            self.send_window_frame(&pane.window, &self.monitor_of(pane.space).output);
+        }
+    }
+
     fn send_hidden_frames(&self) {
         self.let_hidden_on();
         let is_locked = self.is_locked();
@@ -775,9 +784,13 @@ impl State {
             self.redraw = true;
             return;
         };
-        if !self.is_visible(pane) {
-            return;
+        let id = pane.id;
+        if let Some(pane) = self.panes.iter_mut().find(|pane| pane.id == id) {
+            pane.commits += 1;
         }
+        let Some(pane) = self.pane_of(root).filter(|pane| self.is_visible(pane)) else {
+            return;
+        };
         let own = self.monitor_of(pane.space).name.clone();
         let area = self.drawn_area(pane);
         for monitor in &mut self.monitors {
