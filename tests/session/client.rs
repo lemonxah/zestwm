@@ -117,6 +117,8 @@ pub struct Seen {
     pub is_idle: bool,
     pub sizes: Vec<(i32, i32)>,
     pub is_fullscreen: Vec<bool>,
+    pub is_resizing: Vec<bool>,
+    pub told: Vec<usize>,
     pub is_configured: Vec<bool>,
     pub asked_to_close: Vec<usize>,
     pub is_locked: bool,
@@ -454,6 +456,8 @@ impl App {
         let id = self.seen.sizes.len();
         self.seen.sizes.push((-1, -1));
         self.seen.is_fullscreen.push(false);
+        self.seen.is_resizing.push(false);
+        self.seen.told.push(0);
         self.seen.is_configured.push(false);
         let surface = self.compositor.create_surface(&own, ());
         let role = self.shell.get_xdg_surface(&surface, &own, id);
@@ -677,12 +681,16 @@ impl Dispatch<XdgToplevel, usize> for Seen {
         } = event
         {
             seen.sizes[*id] = (width, height);
-            seen.is_fullscreen[*id] = states
+            seen.told[*id] += 1;
+            let states: Vec<u32> = states
                 .as_chunks()
                 .0
                 .iter()
                 .map(|state| u32::from_ne_bytes(*state))
-                .any(|state| state == u32::from(xdg_toplevel::State::Fullscreen));
+                .collect();
+            let has = |state: xdg_toplevel::State| states.contains(&u32::from(state));
+            seen.is_fullscreen[*id] = has(xdg_toplevel::State::Fullscreen);
+            seen.is_resizing[*id] = has(xdg_toplevel::State::Resizing);
         }
     }
 }

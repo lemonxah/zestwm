@@ -94,7 +94,11 @@ impl State {
     }
 
     pub(crate) fn drop_window(&mut self, drag: &Drag) {
-        if drag.edges.is_some() || self.drop_on_a_bar(drag) {
+        if drag.edges.is_some() {
+            self.arrange();
+            return;
+        }
+        if self.drop_on_a_bar(drag) {
             return;
         }
         self.keep_bar_in_reach(&drag.window);

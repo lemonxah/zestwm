@@ -11,9 +11,9 @@ use std::time::Duration;
 
 const SIDE: usize = 4;
 const POINTS: usize = SIDE * SIDE;
-const BETWEEN: f64 = 300.0;
-const TO_REST: f64 = 50.0;
-const FRICTION: f64 = 7.0;
+const EVENLY: f64 = 0.0625;
+const BETWEEN: f64 = 1100.0;
+const FRICTION: f64 = 17.0;
 const STEP: f64 = 0.002;
 const LONGEST: f64 = 0.05;
 const SMOOTHED: f64 = 0.01;
@@ -32,6 +32,7 @@ pub(crate) struct Wobble {
     pulls: [Pair; POINTS],
     speeds: [Pair; POINTS],
     own_speed: Pair,
+    grip: [f64; POINTS],
     is_flat: bool,
 }
 
@@ -97,6 +98,7 @@ impl Wobble {
             pulls: [[0.0; 2]; POINTS],
             speeds: [[0.0; 2]; POINTS],
             own_speed: [0.0; 2],
+            grip: [EVENLY; POINTS],
             is_flat: true,
         }
     }
@@ -158,15 +160,15 @@ impl Wobble {
                 *own += (moved / passed - *own) * share;
             }
         }
-        let held = held_at.map(|at| self.weights_at(at));
+        if let Some(at) = held_at {
+            self.grip = self.weights_at(at);
+        }
         let mut left = passed.min(LONGEST);
         while left > 0.0 {
-            self.advance(left.min(STEP), held.as_ref());
+            self.advance(left.min(STEP));
             left -= STEP;
         }
-        if let Some(held) = &held {
-            hold(&mut self.pulls, held, [0.0; 2]);
-        }
+        hold(&mut self.pulls, &self.grip, [0.0; 2]);
         self.keep_whole();
         let is_still = self.pulls.iter().all(|pull| length(*pull) < STILL)
             && self.speeds.iter().all(|speed| length(*speed) < SLOW);
@@ -177,19 +179,17 @@ impl Wobble {
         }
     }
 
-    fn advance(&mut self, time: f64, held: Option<&[f64; POINTS]>) {
+    fn advance(&mut self, time: f64) {
         let pulls = self.pulls;
         for (at, speed) in self.speeds.iter_mut().enumerate() {
             for side in 0..2 {
                 let own = pulls[at][side];
                 let others: f64 = neighbours(at).map(|other| pulls[other][side] - own).sum();
-                let force = BETWEEN * others - TO_REST * own - FRICTION * speed[side];
+                let force = BETWEEN * others - FRICTION * speed[side];
                 speed[side] += force * time;
             }
         }
-        if let Some(held) = held {
-            hold(&mut self.speeds, held, self.own_speed);
-        }
+        hold(&mut self.speeds, &self.grip, self.own_speed);
         for (pull, speed) in self.pulls.iter_mut().zip(&self.speeds) {
             for side in 0..2 {
                 pull[side] += (speed[side] - self.own_speed[side]) * time;
@@ -282,28 +282,31 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_was_let_go_swings_and_comes_to_rest() {
+    fn a_window_that_was_let_go_swings_around_the_grip_and_comes_to_rest() {
         let mut wobble = Wobble::new(place(0.0), Duration::ZERO);
         let (mut now, mut x) = (Duration::ZERO, 0.0);
         for _ in 0..30 {
             now += FRAME;
-            x += 10.0;
+            x += 12.0;
             wobble.step(place(x), now, Some((x + 450.0, 110.0).into()));
         }
         let mut signs = 0;
         let mut last = wobble.pulls[POINTS - 1][0];
-        let mut frames = 0;
+        let (mut frames, mut furthest_back) = (0, 0.0_f64);
         while !wobble.is_flat() {
             now += FRAME;
             wobble.step(place(x), now, None);
+            assert!(length(shown(&wobble, (x + 450.0, 110.0).into())) < 1e-6);
             let own = wobble.pulls[POINTS - 1][0];
             signs += u32::from(own * last < 0.0);
             last = own;
             frames += 1;
-            assert!(frames < 250, "{}", furthest(&wobble));
+            furthest_back = furthest_back.max(own);
+            assert!(frames < 100, "{}", furthest(&wobble));
         }
         assert!(signs >= 2, "{signs}");
         assert!(frames > 40, "{frames}");
+        assert!((5.0..60.0).contains(&furthest_back), "{furthest_back}");
         assert!(furthest(&wobble) < 1e-9);
     }
 

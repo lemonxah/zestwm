@@ -197,6 +197,73 @@ fn floating_windows_move_resize_and_go_back_to_their_tile() {
 }
 
 #[test]
+fn a_slow_window_is_not_told_a_new_size_before_it_has_drawn_the_last() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (one, window) = app.open(&mut desk);
+    desk.state.toggle_floating();
+    app.settle(&mut desk);
+    app.redraw(&mut desk, &one);
+    let start = desk.area(&window);
+    let grip = (start.loc + start.size.to_point()).to_f64() - Point::from((5.0, 5.0));
+    desk.point(grip.x, grip.y);
+    let edges = desk.state.nearest_edges(&window, grip);
+    assert!(desk.state.start_drag(&window, RIGHT_BUTTON, Some(edges)));
+    let (told, began) = (app.seen.told[one.id], Instant::now());
+    for by in 1..=100 {
+        desk.point(grip.x - f64::from(by), grip.y - f64::from(by));
+        app.settle(&mut desk);
+    }
+    let longest = began.elapsed().as_millis() / 50 + 1;
+    let count = app.seen.told[one.id] - told;
+    assert!((1..=longest).contains(&(count as u128)), "{count}");
+    assert!(app.seen.is_resizing[one.id]);
+    assert_eq!(desk.area(&window), start);
+
+    app.redraw(&mut desk, &one);
+    let wanted = Area::new(start.loc, start.size - (100, 100).into());
+    assert_eq!(app.seen.sizes[one.id], inside(wanted));
+    app.redraw(&mut desk, &one);
+    assert_eq!(desk.area(&window), wanted);
+
+    desk.point(grip.x - 120.0, grip.y - 130.0);
+    desk.point(grip.x - 140.0, grip.y - 150.0);
+    desk.state
+        .press(RIGHT_BUTTON, ButtonState::Released, InputTime::now());
+    app.settle(&mut desk);
+    let wanted = Area::new(start.loc, start.size - (140, 150).into());
+    assert_eq!(app.seen.sizes[one.id], inside(wanted));
+    assert!(!app.seen.is_resizing[one.id]);
+    app.redraw(&mut desk, &one);
+    assert_eq!(desk.area(&window), wanted);
+}
+
+#[test]
+fn a_window_that_does_not_draw_a_size_is_still_told_the_next() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (one, window) = app.open(&mut desk);
+    desk.state.toggle_floating();
+    app.settle(&mut desk);
+    app.redraw(&mut desk, &one);
+    let start = desk.area(&window);
+    let grip = (start.loc + start.size.to_point()).to_f64() - Point::from((5.0, 5.0));
+    desk.point(grip.x, grip.y);
+    let edges = desk.state.nearest_edges(&window, grip);
+    assert!(desk.state.start_drag(&window, RIGHT_BUTTON, Some(edges)));
+    desk.point(grip.x - 10.0, grip.y - 10.0);
+    app.settle(&mut desk);
+    desk.point(grip.x - 60.0, grip.y - 70.0);
+    let wanted = inside(Area::new(start.loc, start.size - (60, 70).into()));
+    let began = Instant::now();
+    while app.seen.sizes[one.id] != wanted && began.elapsed() < Duration::from_secs(5) {
+        desk.runs_for(Duration::from_millis(20));
+        app.settle(&mut desk);
+    }
+    assert_eq!(app.seen.sizes[one.id], wanted);
+}
+
+#[test]
 fn a_locked_mouse_stays_in_place_and_still_reports_movement() {
     let mut desk = Desk::new();
     let mut app = App::new(&mut desk);

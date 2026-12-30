@@ -97,7 +97,9 @@ impl SessionLockHandler for State {
             return;
         }
         self.end_pick(Err("the screen was locked".into()));
-        self.drag = None;
+        if self.drag.take().is_some_and(|drag| drag.edges.is_some()) {
+            self.arrange();
+        }
         let (keyboard, pointer) = (self.keyboard.clone(), self.pointer.clone());
         let serial = SERIAL_COUNTER.next_serial();
         self.release_keys();

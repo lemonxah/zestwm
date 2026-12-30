@@ -250,6 +250,7 @@ pub struct State {
     pub(crate) device_at: Option<Point<f64, Logical>>,
     pub(crate) unlock_at: Option<(WlSurface, Point<f64, Logical>)>,
     pub(crate) is_pointer_stale: bool,
+    pub(crate) looks_for_late_sizes: bool,
     pub(crate) focused: Option<Window>,
     pub(crate) recent: Vec<Window>,
     pub(crate) panel: Option<LayerSurface>,
@@ -435,6 +436,7 @@ impl State {
             device_at: None,
             unlock_at: None,
             is_pointer_stale: false,
+            looks_for_late_sizes: false,
             focused: None,
             recent: Vec::new(),
             panel: None,
@@ -868,6 +870,7 @@ impl State {
             self.set_cursor(CursorImageStatus::default_named());
         }
         self.popups.cleanup();
+        self.tell_late_sizes();
         if std::mem::take(&mut self.is_pointer_stale) {
             self.refresh_pointer();
         }

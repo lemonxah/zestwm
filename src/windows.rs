@@ -13,23 +13,29 @@ use crate::tree::{Area, Split};
 use smithay::backend::input::InputTime;
 use smithay::desktop::utils::under_from_surface_tree;
 use smithay::desktop::{PopupManager, Window, WindowSurface, WindowSurfaceType};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, SERIAL_COUNTER, Size};
+use smithay::utils::{Logical, Point, SERIAL_COUNTER, Serial, Size};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::wlr_layer::Layer;
-use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface};
+use smithay::wayland::shell::xdg::{
+    SurfaceCachedState, ToplevelConfigure, ToplevelSurface, XdgToplevelSurfaceData,
+};
 use smithay::xwayland::X11Surface;
 use smithay::xwayland::xwm::WmWindowType;
+use std::time::Duration;
 
 const SMALLEST: (i32, i32) = (120, 80);
 const CORNER: f64 = 16.0;
 const SEEN: i32 = 24;
 const NEAR: i32 = 16;
 const PULLED: i32 = 8;
+const UNDRAWN: Duration = Duration::from_millis(50);
+const UNANSWERED: Duration = Duration::from_secs(1);
 const TILED: [xdg_toplevel::State; 4] = [
     xdg_toplevel::State::TiledLeft,
     xdg_toplevel::State::TiledRight,
@@ -93,6 +99,9 @@ pub struct Pane {
     pub(crate) is_large: bool,
     pub(crate) tiles_again: bool,
     pub(crate) commits: u64,
+    is_resized: bool,
+    is_late: bool,
+    asked: Option<(Serial, Duration)>,
     base: Point<i32, Logical>,
     floating: Area,
     edges: Edges,
@@ -220,6 +229,9 @@ impl Pane {
             is_large: false,
             tiles_again: false,
             commits: 0,
+            is_resized: false,
+            is_late: false,
+            asked: None,
             floating: if mode == Mode::Floating {
                 area
             } else {
@@ -360,7 +372,29 @@ impl Pane {
         }
     }
 
-    fn tell(&self, bounds: Size<i32, Logical>) {
+    fn still_draws(&self, now: Duration) -> bool {
+        let (Some((serial, at)), Some(toplevel)) = (self.asked, self.window.toplevel()) else {
+            return false;
+        };
+        let has_it = |known: &Option<ToplevelConfigure>| {
+            known.as_ref().is_some_and(|known| known.serial >= serial)
+        };
+        if toplevel.with_cached_state(|state| has_it(&state.last_acked)) {
+            return false;
+        }
+        let is_answered = with_states(toplevel.wl_surface(), |states| {
+            let data = states.data_map.get::<XdgToplevelSurfaceData>();
+            let data = data.and_then(|data| data.lock().ok());
+            data.is_some_and(|data| has_it(&data.last_acked))
+        });
+        now.saturating_sub(at) < if is_answered { UNDRAWN } else { UNANSWERED }
+    }
+
+    fn tell(&mut self, bounds: Size<i32, Logical>, now: Duration, is_resizing: bool) {
+        self.is_late = is_resizing && self.still_draws(now);
+        if self.is_late {
+            return;
+        }
         let wanted = if self.is_fullscreen {
             self.area
         } else if self.is_tiled() || self.fills_the_screen() {
@@ -371,8 +405,10 @@ impl Pane {
         match self.window.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 self.suggest(toplevel, Some(wanted.size), bounds);
-                if toplevel.is_initial_configure_sent() {
-                    toplevel.send_pending_configure();
+                if toplevel.is_initial_configure_sent()
+                    && let Some(serial) = toplevel.send_pending_configure()
+                {
+                    self.asked = Some((serial, now));
                 }
             }
             WindowSurface::X11(surface) => {
@@ -395,6 +431,7 @@ impl Pane {
         let whole = [
             (xdg_toplevel::State::Fullscreen, self.is_fullscreen),
             (xdg_toplevel::State::Maximized, self.fills_the_screen()),
+            (xdg_toplevel::State::Resizing, self.is_resized),
         ];
         let sides = TILED.into_iter().map(|side| (side, is_tiled));
         toplevel.with_pending_state(|state| {
@@ -672,7 +709,7 @@ impl State {
             .any(|waiting| waiting.window == *window && waiting.wants_fullscreen);
         let place = self.place_for(window).map(|(_, place)| place);
         let wants_fullscreen = self.opens_fullscreen(window, place.as_ref(), wants_fullscreen);
-        let pane = self.plan(window, place.as_ref(), wants_fullscreen);
+        let mut pane = self.plan(window, place.as_ref(), wants_fullscreen);
         let bounds = self.workarea(pane.space).size;
         match window.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
@@ -684,7 +721,7 @@ impl State {
                 pane.suggest(toplevel, size, bounds);
                 toplevel.send_configure();
             }
-            WindowSurface::X11(_) => pane.tell(bounds),
+            WindowSurface::X11(_) => pane.tell(bounds, self.now(), false),
         }
     }
 
@@ -824,11 +861,13 @@ impl State {
             .collect();
         self.place_new_in_stacks();
         let dragged = self.drag.as_ref().map(|drag| drag.window.clone());
+        let (is_resizing, now) = (self.is_resizing(), self.now());
         for pane in &mut self.panes {
             let Some(room) = places.iter().find(|room| room.space == pane.space) else {
                 continue;
             };
             pane.is_stacked = room.is_stacked;
+            pane.is_resized = is_resizing && dragged.as_ref() == Some(&pane.window);
             pane.follow_monitor(room.screen);
             let mut tiles = room.tiles.iter();
             if pane.is_fullscreen {
@@ -840,7 +879,7 @@ impl State {
             } else if let Some((_, area)) = tiles.find(|(known, _)| *known == pane.window) {
                 pane.area = *area;
             }
-            pane.tell(room.bounds.size);
+            pane.tell(room.bounds.size, now, is_resizing);
         }
         self.follow_places();
         let ground = self.look.ground;
@@ -851,6 +890,27 @@ impl State {
         }
         self.redraw = true;
         self.is_pointer_stale = true;
+    }
+
+    fn is_resizing(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.edges.is_some())
+    }
+
+    pub(crate) fn tell_late_sizes(&mut self) {
+        let (is_resizing, now) = (self.is_resizing(), self.now());
+        let is_ready = |pane: &Pane| pane.is_late && !(is_resizing && pane.still_draws(now));
+        if self.panes.iter().any(is_ready) {
+            self.arrange();
+        }
+        if self.looks_for_late_sizes || !self.panes.iter().any(|pane| pane.is_late) {
+            return;
+        }
+        let timer = Timer::from_duration(UNDRAWN);
+        let waiting = self.handle.insert_source(timer, |_, (), state| {
+            state.looks_for_late_sizes = false;
+            TimeoutAction::Drop
+        });
+        self.looks_for_late_sizes = waiting.is_ok();
     }
 
     pub fn follow_size(&mut self, window: &Window) {
@@ -1329,8 +1389,13 @@ impl State {
             self.redraw = true;
             return;
         }
+        let now = self.now();
         if let Some(pane) = self.pane_mut(&window) {
             pane.floating = area;
+            if !is_moved && pane.still_draws(now) {
+                pane.is_late = true;
+                return;
+            }
         }
         if is_moved && self.can_go_along(&window) {
             self.adopt(&window);
