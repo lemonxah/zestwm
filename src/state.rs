@@ -19,14 +19,16 @@ use crate::monitors::{Monitor, Name, Shown, Space};
 use crate::nested::Nested;
 use crate::pads::Pads;
 use crate::pager::Pagers;
+use crate::palette::Palette;
 use crate::pens::Pens;
 use crate::picker::Picker;
 use crate::places::{Arrangement, Returning};
 use crate::profiles::Profiles;
-use crate::programs::Launch;
+use crate::programs::{Launch, Opener};
 use crate::registered::Registered;
 use crate::screens::Viewers;
 use crate::shutdown::{Program, Shutdown, Started};
+use crate::style::Look;
 use crate::tabs::Tabs;
 use crate::taskbars::Taskbars;
 use crate::text;
@@ -115,6 +117,7 @@ use zestshell_settings_protocol::service::Tell;
 
 const REFRESH: i32 = 60_000;
 const NESTED: &str = "nested";
+const TERMINAL: &str = "zestterm";
 const HEARTBEAT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -219,6 +222,9 @@ pub struct State {
     pub(crate) tags: HashMap<WlSurface, String>,
     pub redraw: bool,
     pub config: Config,
+    undyed: Config,
+    pub(crate) look: Look,
+    pub(crate) look_problem: Option<String>,
     pub displays: Shared,
     pub(crate) shortcuts: HashMap<Keys, Shortcut>,
     pub(crate) repeated: HashSet<Keys>,
@@ -400,7 +406,10 @@ impl State {
             keymap: None,
             tags: HashMap::new(),
             redraw: true,
-            config,
+            undyed: config.clone(),
+            config: config.dyed(&Palette::default()),
+            look: Look::default(),
+            look_problem: None,
             displays: Shared::default(),
             shortcuts,
             repeated: HashSet::new(),
@@ -467,6 +476,8 @@ impl State {
                 state.redraw |= std::mem::replace(&mut state.titles_seen, titles) != titles;
                 if state.changed_at() != state.read_at {
                     state.reload();
+                } else if state.look.has_changed() {
+                    state.follow_theme();
                 }
                 TimeoutAction::ToDuration(HEARTBEAT)
             })
@@ -510,11 +521,38 @@ impl State {
         self.problem = loaded
             .err()
             .map(|error| format!("{}: {error}", file.display()));
-        if let Some(problem) = &self.problem {
-            eprintln!("zestwm: {problem}");
-        }
+        self.tell_problems();
         self.tell_reloaded();
         self.tell_settings();
+    }
+
+    fn follow_theme(&mut self) {
+        if let Err(error) = self.configure(self.undyed.clone()) {
+            eprintln!("zestwm: the theme: {error}");
+        }
+        self.tell_problems();
+        self.tell_reloaded();
+        self.tell_settings();
+    }
+
+    pub(crate) fn problems(&self) -> Vec<&str> {
+        let look = self.look_problem.as_deref().unwrap_or_default();
+        self.problem
+            .as_deref()
+            .into_iter()
+            .chain(look.lines())
+            .collect()
+    }
+
+    pub(crate) fn problem(&self) -> Option<String> {
+        let all = self.problems();
+        (!all.is_empty()).then(|| all.join("\n"))
+    }
+
+    fn tell_problems(&self) {
+        for problem in self.problems() {
+            eprintln!("zestwm: {problem}");
+        }
     }
 
     pub fn configure(&mut self, config: Config) -> Result<(), String> {
@@ -531,7 +569,13 @@ impl State {
         keyboard.change_repeat_info(config.keyboard.repeat_rate, config.keyboard.repeat_delay);
         self.profiles.forget();
         self.pads.forget_codes();
-        let had = std::mem::replace(&mut self.config, config);
+        let (look, problem) = Look::of(&config);
+        let dyed = config.clone().dyed(&look.palette);
+        self.undyed = config;
+        self.look_problem = problem;
+        let is_dressed_anew = !self.look.is_same(&look);
+        self.look = look;
+        let had = std::mem::replace(&mut self.config, dyed);
         self.shortcuts = shortcuts;
         self.registered.set_keys(&self.config.app_shortcuts);
         self.repeated = repeated;
@@ -549,6 +593,10 @@ impl State {
         }
         self.follow_layouts(&had);
         self.arrange();
+        if is_dressed_anew {
+            self.look_at_bars(Some(self.pointer_at));
+            self.redraw = true;
+        }
         self.follow_x11_scale();
         Ok(())
     }
@@ -582,6 +630,23 @@ impl State {
     pub fn spawn<S: AsRef<OsStr>>(&self, command: &[S]) {
         self.command(command)
             .and_then(|command| self.started.run(command));
+    }
+
+    pub(crate) fn terminal(&self) -> OsString {
+        Some(OsString::from(&self.config.terminal))
+            .filter(|terminal| !terminal.is_empty())
+            .or_else(|| std::env::var_os("TERMINAL"))
+            .filter(|terminal| !terminal.is_empty())
+            .unwrap_or_else(|| OsString::from(TERMINAL))
+    }
+
+    pub(crate) fn open(&self, opener: Opener) {
+        let own = opener.command.into_iter().map(OsString::from);
+        let terminal = opener
+            .is_in_terminal
+            .then(|| [self.terminal(), "-e".into()]);
+        let command: Vec<OsString> = terminal.into_iter().flatten().chain(own).collect();
+        self.spawn(&command);
     }
 
     pub(crate) fn command<S: AsRef<OsStr>>(&self, command: &[S]) -> Option<Command> {
@@ -811,6 +876,7 @@ impl State {
         self.tell_pagers();
         self.tell_screens();
         self.moment = self.now();
+        self.keep_styles_fresh();
         self.finish_movements();
         if std::mem::take(&mut self.redraw) {
             for monitor in &mut self.monitors {

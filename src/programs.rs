@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const LONGEST_LINE: usize = 64;
 const DEEPEST: usize = 4;
@@ -20,7 +21,15 @@ pub(crate) struct Launch {
 struct Entry {
     id: String,
     class: String,
+    icon: String,
     command: Vec<String>,
+    is_in_terminal: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opener {
+    pub command: Vec<String>,
+    pub is_in_terminal: bool,
 }
 
 pub(crate) struct Entries(Vec<Entry>);
@@ -159,11 +168,14 @@ impl Entry {
             .skip_while(|line| *line != "[Desktop Entry]")
             .skip(1)
             .take_while(|line| !line.starts_with('['));
-        let (mut command, mut class) = (Vec::new(), String::new());
+        let (mut command, mut class, mut icon) = (Vec::new(), String::new(), String::new());
+        let mut is_in_terminal = false;
         for (name, value) in own.filter_map(|line| line.split_once('=')) {
             match name.trim_end() {
                 "Exec" => command = split(&unescaped(value.trim_start())),
                 "StartupWMClass" => value.trim_start().clone_into(&mut class),
+                "Icon" => value.trim().clone_into(&mut icon),
+                "Terminal" => is_in_terminal = value.trim() == "true",
                 "Hidden" if value.trim() == "true" => return None,
                 _ => {}
             }
@@ -171,7 +183,9 @@ impl Entry {
         (!command.is_empty()).then(|| Self {
             id: id.to_owned(),
             class,
+            icon,
             command,
+            is_in_terminal,
         })
     }
 
@@ -209,6 +223,24 @@ impl Entries {
     }
 
     pub fn command_for(&self, class: &str) -> Option<&[String]> {
+        self.entry_for(class).map(|entry| entry.command.as_slice())
+    }
+
+    pub fn icon_for(&self, class: &str) -> Option<&str> {
+        self.entry_for(class).map(|entry| entry.icon.as_str())
+    }
+
+    fn opener(&self, id: &str, path: &Path) -> Option<Opener> {
+        let entry = self.0.iter().find(|entry| entry.id == id)?;
+        let mut command = entry.command.clone();
+        command.push(path.to_string_lossy().into_owned());
+        Some(Opener {
+            command,
+            is_in_terminal: entry.is_in_terminal,
+        })
+    }
+
+    fn entry_for(&self, class: &str) -> Option<&Entry> {
         if class.is_empty() {
             return None;
         }
@@ -218,7 +250,25 @@ impl Entries {
         };
         with(|entry, class| entry.id.eq_ignore_ascii_case(class))
             .or_else(|| with(|entry, class| entry.class.eq_ignore_ascii_case(class)))
-            .map(|entry| entry.command.as_slice())
+    }
+}
+
+impl Opener {
+    pub fn usual(path: &Path) -> Self {
+        Self {
+            command: vec!["xdg-open".into(), path.to_string_lossy().into_owned()],
+            is_in_terminal: false,
+        }
+    }
+
+    pub fn of_text(path: &Path) -> Self {
+        let mut ask = Command::new("xdg-mime");
+        let answer = ask.args(["query", "default", "text/plain"]).output();
+        let answer = answer.map(|answer| answer.stdout).unwrap_or_default();
+        let answer = String::from_utf8_lossy(&answer);
+        let id = answer.trim().trim_end_matches(".desktop");
+        let opener = Entries::read().opener(id, path);
+        opener.unwrap_or_else(|| Self::usual(path))
     }
 }
 
@@ -248,7 +298,6 @@ impl Launch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     fn words(line: &str) -> Vec<String> {
         line.split(' ').map(str::to_owned).collect()
@@ -256,15 +305,21 @@ mod tests {
 
     #[test]
     fn desktop_entries_are_read() {
-        let text = "[Desktop Entry]\nName=Mail\nExec=env A=1 \"/opt/my mail/mail\" --open=%% %U\nStartupWMClass = Mail-App\n[Desktop Action new]\nExec=other\n";
+        let text = "[Desktop Entry]\nName=Mail\nIcon=mail-icon\nExec=env A=1 \"/opt/my mail/mail\" --open=%% %U\nStartupWMClass = Mail-App\n[Desktop Action new]\nExec=other\n";
         let entry = Entry::read("mail", text).unwrap();
         assert_eq!(
             entry.command,
             ["env", "A=1", "/opt/my mail/mail", "--open=%"]
         );
         assert_eq!(entry.class, "Mail-App");
+        let editor = "[Desktop Entry]\nExec=micro %F\nTerminal=true\n";
+        let editor = Entries(vec![Entry::read("micro", editor).unwrap()]);
+        let opener = editor.opener("micro", Path::new("/a b.css")).unwrap();
+        assert_eq!(opener.command, ["micro", "/a b.css"]);
+        assert!(opener.is_in_terminal && editor.opener("", Path::new("/a")).is_none());
         let all = Entries(vec![entry]);
         assert!(all.command_for("mail").is_some());
+        assert_eq!(all.icon_for("mail"), Some("mail-icon"));
         assert!(all.command_for("mail-app").is_some());
         assert!(all.command_for("").is_none());
         assert!(all.command_for("other").is_none());

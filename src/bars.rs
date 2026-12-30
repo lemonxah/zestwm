@@ -1,93 +1,43 @@
-use crate::config::Side;
 use crate::control::{close, names};
+use crate::css::{Mood, Style};
+use crate::dress::{Facts, Over, Row, part_at, space_in};
+use crate::icons::icon_of;
 use crate::layouts::Way;
-use crate::looks::Spot;
+use crate::monitors::Monitor;
 use crate::rules::Rule;
 use crate::state::State;
-use crate::windows::Pane;
+use crate::style::{Button, Deed, Wheel};
+use crate::tree::Area;
+use crate::windows::{Pane, surface_of};
 use smithay::desktop::{Window, WindowSurface};
 use smithay::utils::{Logical, Point};
 use smithay::xwayland::xwm::WmWindowType;
+use std::sync::Arc;
 use std::time::Duration;
 
 const TWICE_WITHIN: Duration = Duration::from_millis(400);
 const TWICE_NEAR: f64 = 6.0;
-const NARROWEST: f64 = 40.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Button {
-    Aside,
-    Large,
-    Close,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Part<T> {
-    Row(T),
-    Button(Button),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Row {
-    pub title: String,
-    pub is_shown: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Bar {
-    pub height: f64,
-    pub rows: Vec<Row>,
-    pub has_buttons: bool,
-    pub side: Side,
-    pub over: Option<Button>,
-    pub is_large: bool,
-}
 
 #[derive(Default)]
 pub(crate) struct Bars {
-    pub over: Option<(Window, Button)>,
+    window: Option<Window>,
+    over: Option<(Window, Over)>,
     pressed: Option<(u32, Window, Button)>,
     clicked: Option<(Window, Duration, Point<f64, Logical>)>,
     turned: f64,
 }
 
 impl Button {
-    const ALL: [Self; 3] = [Self::Aside, Self::Large, Self::Close];
-}
-
-pub(crate) fn parts(
-    bar: Spot,
-    count: usize,
-    has_buttons: bool,
-    side: Side,
-) -> (Vec<Spot>, Vec<(Button, Spot)>) {
-    let width = bar.size.h;
-    let all = f64::from(u32::try_from(Button::ALL.len()).unwrap_or(0)) * width;
-    let has_buttons = has_buttons && bar.size.w > all + NARROWEST;
-    let taken = if has_buttons { all } else { 0.0 };
-    let (start, first) = match side {
-        Side::Left => (bar.loc.x + taken, bar.loc.x),
-        Side::Right => (bar.loc.x, bar.loc.x + bar.size.w - taken),
-    };
-    let count = u32::try_from(count).unwrap_or(1).max(1);
-    let own = (bar.size.w - taken) / f64::from(count);
-    let rows = (0..count).map(|at| {
-        let x = start + f64::from(at) * own;
-        Spot::new((x, bar.loc.y).into(), (own, bar.size.h).into())
-    });
-    let mut order = Button::ALL;
-    if side == Side::Left {
-        order.reverse();
+    fn deed(self) -> Deed {
+        match self {
+            Self::Aside => Deed::Aside,
+            Self::Maximise => Deed::Maximise,
+            Self::Fullscreen => Deed::Fullscreen,
+            Self::Tab => Deed::Tab,
+            Self::Close => Deed::Close,
+            Self::Icon | Self::Space => Deed::None,
+        }
     }
-    let buttons = (0..3_u32).zip(order).filter(|_| has_buttons);
-    let buttons = buttons.map(|(at, button)| {
-        let x = first + f64::from(at) * width;
-        (
-            button,
-            Spot::new((x, bar.loc.y).into(), (width, width).into()),
-        )
-    });
-    (rows.collect(), buttons.collect())
 }
 
 fn has_own_bar(window: &Window) -> bool {
@@ -107,68 +57,190 @@ fn has_own_bar(window: &Window) -> bool {
     }
 }
 
+#[allow(clippy::cast_possible_truncation)]
+fn whole(length: f64) -> i32 {
+    length.round() as i32
+}
+
+fn mood_of(way: Way) -> Mood {
+    match way {
+        Way::Tiled => Mood::Tiled,
+        Way::Tabbed => Mood::Tabbed,
+        Way::Stacked => Mood::Stacked,
+    }
+}
+
 impl State {
-    pub(crate) fn bar_of(&self, window: &Window, space: u32, rule: &Rule, is_in_tree: bool) -> i32 {
-        let own = &self.config.bars;
-        let is_group = self.tabs.of(window).is_some() && own.tabs;
-        let has_bar = match self.way_of(space) {
+    pub(crate) fn space_style(&self, monitor: &str, number: u32) -> Arc<Style> {
+        let mut tree = crate::css::Tree::default();
+        let way = mood_of(self.way_of(number));
+        let at = space_in(&mut tree, monitor, number, &[way]);
+        self.look.sheet.styles(&tree, at)
+    }
+
+    pub(crate) fn gap_in(&self, number: u32) -> i32 {
+        let style = self.space_style(&self.home_of(number).name, number);
+        whole(style.gap).max(0)
+    }
+
+    pub(crate) fn workarea(&self, number: u32) -> Area {
+        self.workarea_on(self.home_of(number), number)
+    }
+
+    pub(crate) fn workarea_on(&self, monitor: &Monitor, number: u32) -> Area {
+        let Area { loc, size } = monitor.free_area();
+        let style = self.space_style(&monitor.name, number);
+        let [top, right, bottom, left] = style.padding.map(|own| whole(own).max(0));
+        let shrink = |length: i32, by: i32| (length - by).max(1);
+        Area::new(
+            loc + Point::from((left, top)),
+            (shrink(size.w, left + right), shrink(size.h, top + bottom)).into(),
+        )
+    }
+
+    fn has_bar(&self, window: &Window, space: u32, rule: &Rule, is_in_tree: bool) -> bool {
+        let is_group = self.tabs.of(window).is_some() && self.look.bars.tabs;
+        match self.way_of(space) {
             Way::Tiled => is_group,
             Way::Tabbed => is_group || is_in_tree,
             Way::Stacked => is_group || rule.bar.unwrap_or_else(|| !has_own_bar(window)),
-        };
-        if has_bar { own.height } else { 0 }
+        }
     }
 
-    pub(crate) fn look_of_bar(&self, pane: &Pane) -> Option<Bar> {
-        if pane.bar == 0 {
-            return None;
-        }
-        let rows = self.rows_of(pane);
-        let row = |window: &Window| Row {
-            title: names(window).0,
-            is_shown: *window == pane.window,
+    fn classes_of(&self, app: &str, title: &str) -> Vec<String> {
+        let rules = Rule::fitting(&self.config.window, app, title);
+        rules.map(|at| format!("rule-{at}")).collect()
+    }
+
+    pub(crate) fn sizes_for(
+        &self,
+        window: &Window,
+        space: u32,
+        rule: &Rule,
+        is_in_tree: bool,
+    ) -> (i32, i32) {
+        let (title, app) = names(window);
+        let way = self.way_of(space);
+        let own = if is_in_tree {
+            mood_of(way)
+        } else {
+            Mood::Floating
+        };
+        let row = Row {
+            id: 0,
+            title: title.clone(),
+            app: app.clone(),
+            icon: String::new(),
+            is_shown: true,
+        };
+        let facts = Facts {
+            monitor: self.home_of(space).name.to_string(),
+            space,
+            classes: self.classes_of(&app, &title),
+            app,
+            title,
+            moods: vec![Mood::Focus, own],
+            ways: vec![mood_of(way)],
+            rows: vec![row],
+            has_bar: self.has_bar(window, space, rule, is_in_tree),
+            has_buttons: way == Way::Stacked,
+            ..Facts::default()
+        };
+        let plan = facts.plan(&self.look.sheet);
+        (plan.thickness(), plan.bar())
+    }
+
+    pub(crate) fn facts_of(&self, pane: &Pane) -> Facts {
+        let (title, app) = names(&pane.window);
+        let way = self.way_of(pane.space);
+        let is_stacked = way == Way::Stacked;
+        let has_bar = self.has_bar(&pane.window, pane.space, &pane.rule, pane.is_in_tree());
+        let has_marks = !has_bar && self.tabs_of(pane).len() > 1;
+        let row = |window: &Window| {
+            let own = self.pane(window)?;
+            let (title, app) = names(window);
+            let icon = surface_of(window).and_then(|surface| icon_of(&surface));
+            Some(Row {
+                id: own.id,
+                title,
+                app,
+                icon: icon.unwrap_or_default(),
+                is_shown: *window == pane.window,
+            })
+        };
+        let rows = if has_bar || has_marks {
+            self.rows_of(pane)
+        } else {
+            Vec::new()
         };
         let over = self.bars.over.as_ref();
-        Some(Bar {
-            height: pane.bar.into(),
-            rows: rows.iter().map(row).collect(),
-            has_buttons: pane.is_stacked,
-            side: self.config.bars.buttons,
-            over: over
-                .filter(|(window, _)| *window == pane.window)
-                .map(|(_, button)| *button),
-            is_large: pane.is_large,
-        })
+        let over = over.filter(|(window, _)| *window == pane.window);
+        let over = over.map(|(_, over)| *over);
+        let pressed = self.bars.pressed.as_ref();
+        let pressed = pressed.filter(|(_, window, _)| *window == pane.window);
+        let pressed = pressed.map(|(.., button)| *button);
+        let is_large = pane.is_large && is_stacked && !pane.is_hidden();
+        let is_dragged = self.drag.as_ref().is_some_and(|drag| {
+            drag.window == pane.window && drag.edges.is_none() && drag.moved != Point::default()
+        });
+        let own = if pane.is_in_tree() {
+            mood_of(way)
+        } else {
+            Mood::Floating
+        };
+        let moods = [
+            (Mood::Focus, self.focused() == Some(&pane.window)),
+            (Mood::Hover, self.bars.window.as_ref() == Some(&pane.window)),
+            (Mood::Maximised, is_large && !pane.is_fullscreen),
+            (Mood::Fullscreen, pane.is_fullscreen),
+            (own, true),
+            (Mood::Dragged, is_dragged),
+        ];
+        let moods = moods.into_iter().filter(|(_, is_set)| *is_set);
+        Facts {
+            monitor: self.monitor_of(pane.space).name.to_string(),
+            space: pane.space,
+            classes: self.classes_of(&app, &title),
+            app,
+            title,
+            moods: moods.map(|(mood, _)| mood).collect(),
+            ways: vec![mood_of(way)],
+            rows: rows.iter().filter_map(row).collect(),
+            has_bar,
+            has_marks,
+            has_buttons: is_stacked,
+            is_large,
+            over,
+            down: pressed.filter(|button| over == Some(Over::Button(*button))),
+        }
     }
 
-    fn bar_under(&self, at: Point<f64, Logical>) -> Option<(Window, Part<Window>)> {
+    fn row_named(&self, id: u64) -> Option<Window> {
+        let own = self.panes.iter().find(|pane| pane.id == id);
+        own.map(|pane| pane.window.clone())
+    }
+
+    fn bar_under(&self, at: Point<f64, Logical>) -> Option<(Window, Over)> {
         self.window_under(at)?;
         let pane = self.pane_under(at)?;
         let bar = pane.bar_area()?.to_f64();
         if !bar.contains(at) {
             return None;
         }
-        let rows = self.rows_of(pane);
-        let side = self.config.bars.buttons;
-        let (places, buttons) = parts(bar, rows.len(), pane.is_stacked, side);
-        let button = buttons.into_iter().find(|(_, place)| place.contains(at));
-        let part = match button {
-            Some((button, _)) => Part::Button(button),
-            None => {
-                let mut rows = rows.into_iter().zip(places);
-                Part::Row(rows.find(|(_, place)| place.contains(at))?.0)
-            }
-        };
-        Some((pane.window.clone(), part))
+        let placed = pane.look.dress.arranged(bar);
+        Some((pane.window.clone(), part_at(&placed, bar, at)))
     }
 
     pub(crate) fn look_at_bars(&mut self, at: Option<Point<f64, Logical>>) {
-        let over = at.and_then(|at| match self.bar_under(at)? {
-            (window, Part::Button(button)) => Some((window, button)),
-            _ => None,
+        let window = at.and_then(|at| self.window_under(at).cloned());
+        let over = at.and_then(|at| {
+            self.bar_under(at).or_else(|| {
+                let (owner, tab) = self.mark_under(at)?;
+                Some((owner, Over::Row(self.pane(&tab)?.id)))
+            })
         });
-        if over != self.bars.over {
-            self.bars.over = over;
+        if over != self.bars.over || window != self.bars.window {
+            (self.bars.over, self.bars.window) = (over, window);
             self.redraw = true;
         }
     }
@@ -176,19 +248,26 @@ impl State {
     pub(crate) fn press_on_bar(
         &mut self,
         button: u32,
-        [left, middle]: [u32; 2],
+        [left, middle, right]: [u32; 3],
         at: Point<f64, Logical>,
     ) -> bool {
         let Some((window, part)) = self.bar_under(at) else {
             return false;
         };
         self.close_menus_beside(at);
+        let row = match part {
+            Over::Row(id) => self.row_named(id),
+            _ => None,
+        };
+        let row = row.unwrap_or_else(|| window.clone());
         match part {
-            Part::Button(own) if button == left => {
+            Over::Button(own) if button == left => {
                 self.look_at_bars(Some(at));
                 self.bars.pressed = Some((button, window, own));
+                self.redraw = true;
             }
-            Part::Row(row) if button == left => {
+            Over::Button(_) => {}
+            _ if button == left => {
                 let now = self.now();
                 let twice = self
                     .bars
@@ -199,17 +278,39 @@ impl State {
                         before == row && near && now.saturating_sub(when) <= TWICE_WITHIN
                     });
                 self.show(&row);
-                if twice && self.pane(&row).is_some_and(|pane| pane.is_stacked) {
-                    self.maximise(&row, None);
+                let deed = self.look.bars.double_click;
+                let is_stacked = self.pane(&row).is_some_and(|pane| pane.is_stacked);
+                if twice && is_stacked && deed != Deed::None {
+                    self.do_on_bar(deed, &row);
                 } else {
                     self.bars.clicked = Some((row.clone(), now, at));
                     self.start_drag(&row, button, None);
                 }
             }
-            Part::Row(row) if button == middle && self.has_several_rows(&window) => close(&row),
+            _ if button == middle && self.has_several_rows(&window) => close(&row),
+            _ if button == middle => {
+                self.do_on_bar(self.look.bars.middle_click, &row);
+            }
+            _ if button == right => {
+                self.do_on_bar(self.look.bars.right_click, &row);
+            }
             _ => {}
         }
         true
+    }
+
+    fn do_on_bar(&mut self, deed: Deed, window: &Window) {
+        match deed {
+            Deed::None => {}
+            Deed::Maximise => self.maximise(window, None),
+            Deed::Aside => self.put_aside(window),
+            Deed::Fullscreen => self.set_fullscreen(window, true),
+            Deed::Tab => {
+                self.focus(Some(window.clone()));
+                self.turn_tab();
+            }
+            Deed::Close => close(window),
+        }
     }
 
     pub(crate) fn forget_click(&mut self, moved: Point<i32, Logical>) {
@@ -228,14 +329,11 @@ impl State {
         let Some((_, window, own)) = pressed else {
             return;
         };
-        if self.bar_under(at) != Some((window.clone(), Part::Button(own))) {
+        self.redraw = true;
+        if self.bar_under(at) != Some((window.clone(), Over::Button(own))) {
             return;
         }
-        match own {
-            Button::Aside => self.put_aside(&window),
-            Button::Large => self.maximise(&window, None),
-            Button::Close => close(&window),
-        }
+        self.do_on_bar(own.deed(), &window);
         self.look_at_bars(Some(at));
     }
 
@@ -248,50 +346,10 @@ impl State {
             self.focus(Some(window));
             self.turn_tabs(if self.bars.turned > 0.0 { 1 } else { -1 });
             self.bars.turned = 0.0;
+        } else if self.look.bars.wheel == Wheel::Maximise && self.bars.turned.abs() >= 1.0 {
+            self.maximise(&window, Some(self.bars.turned < 0.0));
+            self.bars.turned = 0.0;
         }
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bar(width: f64) -> Spot {
-        Spot::new((100.0, 50.0).into(), (width, 30.0).into())
-    }
-
-    #[test]
-    fn the_rows_share_the_room_beside_the_buttons() {
-        let (rows, buttons) = parts(bar(390.0), 2, true, Side::Right);
-        let places: Vec<f64> = rows.iter().map(|row| row.loc.x).collect();
-        assert_eq!(places, [100.0, 250.0]);
-        assert_eq!(rows[1].size.w, 150.0);
-        let order: Vec<Button> = buttons.iter().map(|(button, _)| *button).collect();
-        assert_eq!(order, Button::ALL);
-        assert_eq!(buttons[0].1.loc.x, 400.0);
-        assert_eq!(buttons[2].1.loc.x + 30.0, 490.0);
-    }
-
-    #[test]
-    fn buttons_on_the_left_start_with_close() {
-        let (rows, buttons) = parts(bar(390.0), 1, true, Side::Left);
-        assert_eq!(rows[0].loc.x, 190.0);
-        assert_eq!(
-            buttons[0],
-            (
-                Button::Close,
-                Spot::new((100.0, 50.0).into(), (30.0, 30.0).into())
-            )
-        );
-    }
-
-    #[test]
-    fn a_narrow_or_tiled_bar_has_no_buttons() {
-        for (width, has_buttons) in [(120.0, true), (390.0, false)] {
-            let (rows, buttons) = parts(bar(width), 1, has_buttons, Side::Right);
-            assert!(buttons.is_empty());
-            assert_eq!(rows, [bar(width)]);
-        }
     }
 }

@@ -1,5 +1,5 @@
 use crate::blur::{Amount, Behind, Passes};
-use crate::looks::Ring;
+use crate::css::{Gradient, Tint};
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::utils::CropRenderElement;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement};
@@ -21,7 +21,11 @@ const TEXTURE_START: &str = concat!(
     "_DEFINES_\n",
     "#if defined(EXTERNAL)\n#extension GL_OES_EGL_image_external : require\n#endif\n"
 );
+const INNER: &str = "#define INNER\n";
 const NOTHING_BEHIND: f32 = 2.0;
+const ALL_BEHIND: f32 = -1.0;
+const STOPS: usize = 8;
+const FAR: f64 = 100_000.0;
 const SAME: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 
 pub(crate) type Inner = CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>;
@@ -29,7 +33,8 @@ pub(crate) type Place = Rectangle<f64, Physical>;
 
 pub(crate) struct Effects {
     surface: GlesTexProgram,
-    border: GlesPixelProgram,
+    inner: GlesTexProgram,
+    paint: GlesPixelProgram,
     shadow: GlesPixelProgram,
     finish: GlesTexProgram,
     wobble: GlesTexProgram,
@@ -51,7 +56,14 @@ pub(crate) struct Light {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shape {
     pub area: Place,
-    pub radius: f64,
+    pub corners: [f64; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Ramp {
+    colours: [[f32; 4]; STOPS],
+    places: [f32; STOPS],
+    angle: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,8 +85,15 @@ pub(crate) struct Shaped {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Shade {
-    Border { hole: Place, inner: f64, angle: f64 },
-    Shadow { range: f64, power: f64 },
+    Slope(Ramp),
+    Ring(Shape, Ramp),
+    Sides(Shape, [[f32; 4]; 4]),
+    Shadow {
+        thrown: Shape,
+        range: f64,
+        power: f64,
+        colour: [f32; 4],
+    },
 }
 
 pub(crate) struct Shaded {
@@ -82,15 +101,22 @@ pub(crate) struct Shaded {
     pub id: Id,
     pub shade: Shade,
     pub shape: Shape,
-    pub ring: Ring,
     pub alpha: f32,
 }
 
-#[derive(Clone)]
-pub(crate) struct Piece {
-    pub texture: GlesTexture,
-    pub area: Rectangle<i32, Physical>,
-    pub alpha: f32,
+pub(crate) enum Piece {
+    Glass(GlesTexture, Shape),
+    Picture {
+        texture: GlesTexture,
+        area: Rectangle<i32, Physical>,
+        within: Shape,
+        alpha: f32,
+    },
+    Paint {
+        shade: Box<Shade>,
+        shape: Shape,
+        alpha: f32,
+    },
 }
 
 pub(crate) struct Strip {
@@ -101,6 +127,7 @@ pub(crate) struct Strip {
     pub shape: Shape,
     pub haze: Option<Haze>,
     pub alpha: f32,
+    pub is_opaque: bool,
 }
 
 pub(crate) struct Snapshot {
@@ -160,27 +187,43 @@ impl Effects {
             ("behind", UniformType::_1i),
             ("place", UniformType::Matrix3x3),
             ("shape", UniformType::_4f),
-            ("radius", UniformType::_1f),
+            ("corners", UniformType::_4f),
             ("behind_area", UniformType::_4f),
             ("behind_from", UniformType::_1f),
             ("presence", UniformType::_1f),
             ("gamut", UniformType::Matrix3x3),
             ("light", UniformType::_4f),
         ]);
-        let border = named(&[
-            ("colour", UniformType::_4f),
+        let inner: Vec<_> = surface
+            .iter()
+            .cloned()
+            .chain(named(&[
+                ("inner", UniformType::_4f),
+                ("inner_corners", UniformType::_4f),
+            ]))
+            .collect();
+        let paint = named(&[
             ("shape", UniformType::_4f),
-            ("radius", UniformType::_1f),
-            ("middle", UniformType::_4f),
-            ("last", UniformType::_4f),
-            ("across", UniformType::_2f),
+            ("corners", UniformType::_4f),
             ("hole", UniformType::_4f),
-            ("inner", UniformType::_1f),
+            ("inner", UniformType::_4f),
+            ("clip", UniformType::_4f),
+            ("clip_corners", UniformType::_4f),
+            ("early", UniformType::Matrix4x4),
+            ("late", UniformType::Matrix4x4),
+            ("first", UniformType::_4f),
+            ("last", UniformType::_4f),
+            ("across", UniformType::_3f),
+            ("is_sided", UniformType::_1f),
         ]);
         let shadow = named(&[
             ("colour", UniformType::_4f),
             ("shape", UniformType::_4f),
-            ("radius", UniformType::_1f),
+            ("corners", UniformType::_4f),
+            ("thrown", UniformType::_4f),
+            ("thrown_corners", UniformType::_4f),
+            ("clip", UniformType::_4f),
+            ("clip_corners", UniformType::_4f),
             ("range", UniformType::_1f),
             ("power", UniformType::_1f),
         ]);
@@ -222,8 +265,12 @@ impl Effects {
                 whole(include_str!("shaders/surface.frag")),
                 &surface,
             )?,
-            border: renderer
-                .compile_custom_pixel_shader(include_str!("shaders/border.frag"), &border)?,
+            inner: renderer.compile_custom_texture_shader(
+                whole(&format!("{INNER}{}", include_str!("shaders/surface.frag"))),
+                &inner,
+            )?,
+            paint: renderer
+                .compile_custom_pixel_shader(include_str!("shaders/paint.frag"), &paint)?,
             shadow: renderer
                 .compile_custom_pixel_shader(include_str!("shaders/shadow.frag"), &shadow)?,
             finish: renderer.compile_custom_texture_shader(
@@ -430,10 +477,241 @@ impl Raster {
     }
 }
 
+fn cover([red, green, blue, alpha]: Tint) -> [f32; 4] {
+    let part = |part: u8| f32::from(part) / 255.0;
+    let alpha = part(alpha);
+    [
+        part(red) * alpha,
+        part(green) * alpha,
+        part(blue) * alpha,
+        alpha,
+    ]
+}
+
+impl Ramp {
+    pub fn flat(colour: Tint) -> Self {
+        Self {
+            colours: [cover(colour); STOPS],
+            places: std::array::from_fn(|at| at as f32),
+            angle: 0.0,
+        }
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn of(gradient: &Gradient, area: Place, scale: f64, turn: f64) -> Self {
+        let angle = gradient.radians() + turn.to_radians();
+        let reach = angle.cos().abs() * area.size.w + angle.sin().abs() * area.size.h;
+        let mut stops = gradient.placed((reach / scale).max(1.0));
+        while stops.len() > STOPS {
+            let spare = stops.len() / 2;
+            stops.remove(spare);
+        }
+        let last = stops[stops.len() - 1];
+        let stop = |at: usize| match stops.get(at) {
+            Some((colour, place)) => (cover(*colour), *place as f32),
+            None => (cover(last.0), last.1 as f32 + at as f32),
+        };
+        Self {
+            colours: std::array::from_fn(|at| stop(at).0),
+            places: std::array::from_fn(|at| stop(at).1),
+            angle,
+        }
+    }
+
+    pub fn is_solid(&self) -> bool {
+        self.colours.iter().all(|colour| colour[3] >= 1.0)
+    }
+
+    pub fn is_clear(&self) -> bool {
+        self.colours.iter().all(|colour| colour[3] <= 0.0)
+    }
+
+    pub fn without_gaps(mut self) -> Self {
+        for colour in &mut self.colours {
+            let alpha = colour[3];
+            if alpha > 0.0 {
+                *colour = colour.map(|part| part / alpha);
+            } else {
+                *colour = [0.0, 0.0, 0.0, 1.0];
+            }
+        }
+        self
+    }
+
+    fn note(&self, all: &mut DefaultHasher) {
+        for number in self.colours.iter().flatten().chain(&self.places) {
+            number.to_bits().hash(all);
+        }
+        self.angle.to_bits().hash(all);
+    }
+}
+
+fn four_by_four(four: &[[f32; 4]]) -> UniformValue {
+    UniformValue::Matrix4x4 {
+        matrices: vec![std::array::from_fn(|at| four[at / 4][at % 4])],
+        transpose: false,
+    }
+}
+
+impl Shade {
+    fn reach(&self, shape: &Shape) -> Rectangle<i32, Physical> {
+        let own = match self {
+            Self::Shadow { thrown, range, .. } => {
+                let mut area = thrown.area;
+                area.loc -= Point::from((*range, *range));
+                area.size += Size::from((2.0 * range, 2.0 * range));
+                area
+            }
+            _ => shape.area,
+        };
+        own.to_i32_up()
+    }
+
+    fn note(&self, shape: &Shape, alpha: f32, all: &mut DefaultHasher) {
+        shape.note(all);
+        alpha.to_bits().hash(all);
+        match self {
+            Self::Slope(ramp) => ramp.note(all),
+            Self::Ring(hole, ramp) => {
+                hole.note(all);
+                ramp.note(all);
+            }
+            Self::Sides(hole, sides) => {
+                hole.note(all);
+                for number in sides.iter().flatten() {
+                    number.to_bits().hash(all);
+                }
+            }
+            Self::Shadow {
+                thrown,
+                range,
+                power,
+                colour,
+            } => {
+                thrown.note(all);
+                [range.to_bits(), power.to_bits()].hash(all);
+                colour.map(f32::to_bits).hash(all);
+            }
+        }
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        effects: &Effects,
+        frame: &mut GlesFrame<'_, '_>,
+        shape: Shape,
+        clip: Option<Shape>,
+        to: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        alpha: f32,
+        by: Point<f64, Physical>,
+    ) -> Result<(), GlesError> {
+        let by = by - to.loc.to_f64();
+        let clip = clip.unwrap_or(Shape {
+            area: Place::new((-FAR, -FAR).into(), (3.0 * FAR, 3.0 * FAR).into()),
+            corners: [0.0; 4],
+        });
+        let away = Shape {
+            area: Place::new((-FAR, -FAR).into(), (1.0, 1.0).into()),
+            corners: [0.0; 4],
+        };
+        let mut uniforms = shape.moved(by).uniforms("shape", "corners").to_vec();
+        let paint = |hole: Shape, colours: &[[f32; 4]], ramp: Option<&Ramp>| {
+            let places = ramp.map_or([0.0; STOPS], |ramp| ramp.places);
+            let angle = ramp.map_or(0.0, |ramp| ramp.angle);
+            let reach =
+                angle.cos().abs() * shape.area.size.w + angle.sin().abs() * shape.area.size.h;
+            let across = [
+                angle.cos() as f32,
+                angle.sin() as f32,
+                reach.max(1.0) as f32,
+            ];
+            let late = colours.get(4..8).unwrap_or(&colours[..4]);
+            let four = |at: usize| {
+                UniformValue::_4f(places[at], places[at + 1], places[at + 2], places[at + 3])
+            };
+            let hole = hole.uniforms("hole", "inner");
+            hole.into_iter().chain([
+                uniform("early", four_by_four(&colours[..4])),
+                uniform("late", four_by_four(late)),
+                uniform("first", four(0)),
+                uniform("last", four(4)),
+                uniform("across", UniformValue::_3f(across[0], across[1], across[2])),
+                uniform(
+                    "is_sided",
+                    UniformValue::_1f(if ramp.is_none() { 1.0 } else { 0.0 }),
+                ),
+            ])
+        };
+        let program = match self {
+            Self::Slope(ramp) => {
+                uniforms.extend(paint(away, &ramp.colours, Some(ramp)));
+                &effects.paint
+            }
+            Self::Ring(hole, ramp) => {
+                uniforms.extend(paint(hole.moved(by), &ramp.colours, Some(ramp)));
+                &effects.paint
+            }
+            Self::Sides(hole, sides) => {
+                uniforms.extend(paint(hole.moved(by), sides, None));
+                &effects.paint
+            }
+            Self::Shadow {
+                thrown,
+                range,
+                power,
+                colour: [red, green, blue, cover],
+            } => {
+                uniforms.extend(thrown.moved(by).uniforms("thrown", "thrown_corners"));
+                uniforms.extend([
+                    uniform("colour", UniformValue::_4f(*red, *green, *blue, *cover)),
+                    uniform("range", UniformValue::_1f(*range as f32)),
+                    uniform("power", UniformValue::_1f(*power as f32)),
+                ]);
+                &effects.shadow
+            }
+        };
+        uniforms.extend(clip.moved(by).uniforms("clip", "clip_corners"));
+        let size: Size<i32, Buffer> = (to.size.w, to.size.h).into();
+        let from = Rectangle::from_size(size.to_f64());
+        frame.render_pixel_shader_to(program, from, to, size, Some(damage), alpha, &uniforms)
+    }
+
+    pub fn shadow(thrown: Shape, range: f64, power: f64, colour: Tint) -> Self {
+        Self::Shadow {
+            thrown,
+            range,
+            power,
+            colour: cover(colour),
+        }
+    }
+
+    pub fn sides(hole: Shape, colours: [Tint; 4]) -> Self {
+        Self::Sides(hole, colours.map(cover))
+    }
+}
+
 impl Shape {
+    fn note(&self, all: &mut DefaultHasher) {
+        let Place { loc, size } = self.area;
+        for number in [loc.x, loc.y, size.w, size.h].iter().chain(&self.corners) {
+            number.to_bits().hash(all);
+        }
+    }
+
+    fn moved(mut self, by: Point<f64, Physical>) -> Self {
+        self.area.loc += by;
+        self
+    }
+
+    pub fn is_round(&self) -> bool {
+        self.corners.iter().any(|corner| *corner > 0.0)
+    }
+
     fn opaque(&self, geometry: Rectangle<i32, Physical>) -> Vec<Rectangle<i32, Physical>> {
         #[allow(clippy::cast_possible_truncation)]
-        let corner = self.radius.ceil() as i32;
+        let corner = self.corners.into_iter().fold(0.0, f64::max).ceil() as i32;
         let whole: Rectangle<i32, Physical> = Rectangle::from_extremities(
             self.area.loc.to_i32_ceil::<i32>(),
             (self.area.loc + self.area.size.to_point()).to_i32_floor::<i32>(),
@@ -459,12 +737,12 @@ impl Shape {
             .collect()
     }
 
-    fn uniforms(&self) -> [Uniform<'static>; 2] {
+    fn uniforms(&self, area: &'static str, corners: &'static str) -> [Uniform<'static>; 2] {
         #[allow(clippy::cast_possible_truncation)]
-        let radius = self.radius as f32;
+        let [one, two, three, last] = self.corners.map(|corner| corner as f32);
         [
-            uniform("shape", four(self.area)),
-            uniform("radius", UniformValue::_1f(radius)),
+            uniform(area, four(self.area)),
+            uniform(corners, UniformValue::_4f(one, two, three, last)),
         ]
     }
 }
@@ -498,7 +776,7 @@ fn surface_uniforms(
         uniform("gamut", matrix(gamut)),
         uniform("light", light),
     ];
-    all.extend(shape.uniforms());
+    all.extend(shape.uniforms("shape", "corners"));
     all
 }
 
@@ -507,7 +785,7 @@ impl Shaped {
         self.light.is_some_and(|light| light.is_native)
             && self.haze.is_none()
             && self.from == self.to
-            && self.shape.radius <= 0.0
+            && !self.shape.is_round()
             && self.inner.alpha() >= 1.0
     }
 
@@ -649,17 +927,6 @@ impl RenderElement<GlesRenderer> for Shaped {
     }
 }
 
-impl Shaded {
-    fn area(&self) -> Rectangle<i32, Physical> {
-        let mut area = self.shape.area;
-        if let Shade::Shadow { range, .. } = self.shade {
-            area.loc -= Point::from((range, range));
-            area.size += Size::from((2.0 * range, 2.0 * range));
-        }
-        area.to_i32_up()
-    }
-}
-
 impl Element for Shaded {
     fn id(&self) -> &Id {
         &self.id
@@ -667,29 +934,18 @@ impl Element for Shaded {
 
     #[allow(clippy::cast_possible_truncation)]
     fn current_commit(&self) -> CommitCounter {
-        let Place { loc, size } = self.shape.area;
-        let kind = match self.shade {
-            Shade::Border { hole, inner, angle } => [0.0, hole.loc.x + hole.size.w, inner, angle],
-            Shade::Shadow { range, power } => [1.0, range, power, 0.0],
-        };
         let mut all = DefaultHasher::new();
-        let place = [loc.x, loc.y, size.w, size.h, self.shape.radius];
-        for number in place.into_iter().chain(kind) {
-            number.to_bits().hash(&mut all);
-        }
-        for number in self.ring.into_iter().flatten() {
-            number.to_bits().hash(&mut all);
-        }
+        self.shade.note(&self.shape, self.alpha, &mut all);
         CommitCounter::from(all.finish() as usize)
     }
 
     fn src(&self) -> Rectangle<f64, Buffer> {
-        let size = self.area().size.to_f64();
+        let size = self.shade.reach(&self.shape).size.to_f64();
         Rectangle::from_size((size.w, size.h).into())
     }
 
     fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
-        self.area()
+        self.shade.reach(&self.shape)
     }
 
     fn alpha(&self) -> f32 {
@@ -698,49 +954,19 @@ impl Element for Shaded {
 }
 
 impl RenderElement<GlesRenderer> for Shaded {
-    #[allow(clippy::cast_possible_truncation)]
     fn draw(
         &self,
         frame: &mut GlesFrame<'_, '_>,
-        from: Rectangle<f64, Buffer>,
+        _: Rectangle<f64, Buffer>,
         to: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         _: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
-        let mut shape = self.shape;
-        shape.area.loc -= to.loc.to_f64();
-        let covered = |[red, green, blue, cover]: [f32; 4]| {
-            UniformValue::_4f(red * cover, green * cover, blue * cover, cover)
-        };
-        let [first, middle, last] = self.ring.map(covered);
-        let one = |name, value: f64| uniform(name, UniformValue::_1f(value as f32));
-        let mut uniforms = vec![uniform("colour", first)];
-        uniforms.extend(shape.uniforms());
-        let program = match self.shade {
-            Shade::Border {
-                mut hole,
-                inner,
-                angle,
-            } => {
-                hole.loc -= to.loc.to_f64();
-                let across = UniformValue::_2f(angle.cos() as f32, angle.sin() as f32);
-                uniforms.extend([
-                    uniform("middle", middle),
-                    uniform("last", last),
-                    uniform("across", across),
-                    uniform("hole", four(hole)),
-                    one("inner", inner),
-                ]);
-                &self.effects.border
-            }
-            Shade::Shadow { range, power } => {
-                uniforms.extend([one("range", range), one("power", power)]);
-                &self.effects.shadow
-            }
-        };
-        let size = (to.size.w, to.size.h).into();
-        frame.render_pixel_shader_to(program, from, to, size, Some(damage), self.alpha, &uniforms)
+        let by = (to.loc - self.shade.reach(&self.shape).loc).to_f64();
+        let (shape, alpha) = (self.shape, self.alpha);
+        self.shade
+            .draw(&self.effects, frame, shape, None, to, damage, alpha, by)
     }
 }
 
@@ -752,15 +978,27 @@ impl Element for Strip {
     #[allow(clippy::cast_possible_truncation)]
     fn current_commit(&self) -> CommitCounter {
         let mut all = DefaultHasher::new();
+        self.shape.note(&mut all);
         for piece in &self.pieces {
-            let Rectangle { loc, size } = piece.area;
-            piece.texture.tex_id().hash(&mut all);
-            [loc.x, loc.y, size.w, size.h].hash(&mut all);
-            piece.alpha.to_bits().hash(&mut all);
-        }
-        let Place { loc, size } = self.shape.area;
-        for number in [loc.x, loc.y, size.w, size.h, self.shape.radius] {
-            number.to_bits().hash(&mut all);
+            match piece {
+                Piece::Glass(_, shape) => shape.note(&mut all),
+                Piece::Picture {
+                    texture,
+                    area: Rectangle { loc, size },
+                    within,
+                    alpha,
+                } => {
+                    texture.tex_id().hash(&mut all);
+                    [loc.x, loc.y, size.w, size.h].hash(&mut all);
+                    within.note(&mut all);
+                    alpha.to_bits().hash(&mut all);
+                }
+                Piece::Paint {
+                    shade,
+                    shape,
+                    alpha,
+                } => shade.note(shape, *alpha, &mut all),
+            }
         }
         CommitCounter::from(all.finish() as usize)
     }
@@ -775,11 +1013,7 @@ impl Element for Strip {
     }
 
     fn opaque_regions(&self, _: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        let is_opaque = self.alpha >= 1.0
-            && self
-                .pieces
-                .first()
-                .is_some_and(|piece| piece.area == self.area && piece.alpha >= 1.0);
+        let is_opaque = self.is_opaque && self.alpha >= 1.0;
         let bands = is_opaque.then(|| self.shape.opaque(self.area));
         let bands = bands.into_iter().flatten().map(|mut band| {
             band.loc -= self.area.loc;
@@ -808,13 +1042,17 @@ impl RenderElement<GlesRenderer> for Strip {
         cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
         let behind = below(cache).filter(|_| self.haze.is_some());
-        let mut haze = self.haze.filter(|_| behind.is_some());
+        let haze = self.haze.filter(|_| behind.is_some());
         let raster = Raster::of(frame);
         let by = to.loc - self.area.loc;
         attach(frame, behind)?;
         let mut drawn = Ok(());
         for piece in &self.pieces {
-            let mut area = piece.area;
+            let mut area = match piece {
+                Piece::Glass(_, shape) => shape.area.to_i32_up(),
+                Piece::Picture { area, .. } => *area,
+                Piece::Paint { shade, shape, .. } => shade.reach(shape),
+            };
             area.loc += by;
             let hit: Vec<Rectangle<i32, Physical>> = damage
                 .iter()
@@ -826,19 +1064,43 @@ impl RenderElement<GlesRenderer> for Strip {
                     Some(hit)
                 })
                 .collect();
-            let uniforms = surface_uniforms(&raster, &self.shape, None, haze.take(), to);
             if hit.is_empty() || drawn.is_err() {
                 continue;
             }
+            let (texture, within, alpha, haze) = match piece {
+                Piece::Paint {
+                    shade,
+                    shape,
+                    alpha,
+                } => {
+                    let (alpha, by) = (self.alpha * alpha, by.to_f64());
+                    let clip = Some(self.shape);
+                    drawn = shade.draw(&self.effects, frame, *shape, clip, area, &hit, alpha, by);
+                    continue;
+                }
+                Piece::Glass(texture, shape) => {
+                    let Some(haze) = haze else { continue };
+                    let from = ALL_BEHIND;
+                    (texture, *shape, 1.0, Some(Haze { from, ..haze }))
+                }
+                Piece::Picture {
+                    texture,
+                    within,
+                    alpha,
+                    ..
+                } => (texture, *within, self.alpha * alpha, None),
+            };
+            let mut uniforms = surface_uniforms(&raster, &self.shape, None, haze, to);
+            uniforms.extend(within.uniforms("inner", "inner_corners"));
             drawn = frame.render_texture_from_to(
-                &piece.texture,
-                Rectangle::from_size(piece.texture.size().to_f64()),
+                texture,
+                Rectangle::from_size(texture.size().to_f64()),
                 area,
                 &hit,
                 &[],
                 Transform::Normal,
-                self.alpha * piece.alpha,
-                Some(&self.effects.surface),
+                alpha,
+                Some(&self.effects.inner),
                 &uniforms,
             );
         }

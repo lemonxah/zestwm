@@ -467,6 +467,7 @@ impl Displays {
             label: screen.label(),
             width: placed.area.size.w.into(),
             height: placed.area.size.h.into(),
+            ..Monitor::default()
         });
         let names: Vec<&str> = on().map(|(screen, _)| screen.name.as_str()).collect();
         let rows = arranged(&self.arrangement, &names);

@@ -4,7 +4,8 @@ use crate::{ORANGE, PLAIN, TEAL};
 use serde_json::Value;
 
 const RED: [u8; 3] = [200, 20, 20];
-const BARS: &str = "[bars]\nheight = 30\nactive = \"#00ff00\"\ninactive = \"#0000ff\"\n";
+const BARS: &str =
+    "[theme]\nname = \"flat\"\n[bars]\nheight = 30\nactive = \"#00ff00\"\ninactive = \"#0000ff\"\n";
 
 fn start(screens: &[&str], more: &str) -> Option<Session> {
     let look = PLAIN.replace("outer-gap = 0", "outer-gap = 0\ngap = 0");

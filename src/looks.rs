@@ -1,7 +1,8 @@
-use crate::bars::Bar;
-use crate::config::{Animations, Opening, Switching};
+use crate::config::Animations;
+use crate::css::{Animation, MOST_SHADOWS, Mood, Shift, Style, Timing, Tree};
+use crate::dress::{Dress, Facts, Plan, panel_in};
 use crate::monitors::{Monitor, Name};
-use crate::motion::{Curve, Mix, Moving};
+use crate::motion::{Curve, Easing, Mix, Moving};
 use crate::render::paint_picture;
 use crate::state::State;
 use crate::tree::Area;
@@ -14,18 +15,10 @@ use smithay::desktop::{LayerSurface, Window, WindowSurface, layer_map_for_output
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 use smithay::wayland::shell::wlr_layer::Layer;
+use std::sync::Arc;
 use std::time::Duration;
 
-const MOVING: u32 = 350;
-const OPENING: u32 = 300;
-const CLOSING: u32 = 200;
-const COLOURING: u32 = 300;
-const SWITCHING: u32 = 300;
-const PANELS: u32 = 200;
-const SMALL: f64 = 0.96;
-
 pub(crate) type Spot = Rectangle<f64, Logical>;
-pub(crate) type Ring = [[f32; 4]; 3];
 
 #[derive(Clone, Copy)]
 pub(crate) struct Pace {
@@ -33,69 +26,80 @@ pub(crate) struct Pace {
     curve: Curve,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct Playing {
+    animation: Animation,
+    start: Duration,
+    length: Duration,
+}
+
+#[derive(Clone)]
+pub(crate) struct Ids {
+    pub border: Id,
+    pub shadows: Vec<Id>,
+    pub bar: Id,
+}
+
 pub(crate) struct Look {
     pub place: Moving<Spot>,
     pub frame: Moving<f64>,
-    pub ring: Moving<Ring>,
-    pub glow: Moving<f64>,
-    pub opacity: Moving<f64>,
-    pub opening: Moving<f64>,
-    pub border: Id,
-    pub shadow: Id,
-    pub halo: Id,
-    pub bar: Id,
+    pub style: Moving<Arc<Style>>,
+    pub dress: Dress,
+    pub ids: Ids,
     pub wobble: Option<Wobble>,
+    playing: Option<Playing>,
+    speed: f64,
+    facts: Option<Facts>,
+    mark: u64,
     is_new: bool,
     is_landing: bool,
     picture: Option<GlesTexture>,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Paint {
-    pub ring: Ring,
-    pub glow: f64,
-    pub opacity: f64,
+pub(crate) struct Left {
+    pub space: u32,
+    pub is_floating: bool,
+    pub thickness: f64,
+    pub bar: f64,
+    pub frame: f64,
+    pub style: Moving<Arc<Style>>,
+    pub dress: Dress,
+    pub ids: Ids,
 }
 
 pub(crate) enum Origin {
-    Window {
-        space: u32,
-        is_floating: bool,
-        thickness: f64,
-        ring: Ring,
-        glow: f64,
-        grows: bool,
-        frame: f64,
-    },
-    Panel(Layer),
+    Window(Box<Left>),
+    Panel(Layer, Arc<Style>),
 }
 
 pub(crate) struct Ghost {
     pub id: Id,
-    pub border: Id,
-    pub shadow: Id,
-    pub halo: Id,
-    pub title: Id,
-    pub bar: Option<Bar>,
     pub texture: GlesTexture,
     pub place: Spot,
-    pub opacity: f64,
     pub is_see_through: bool,
-    pub fading: Moving<f64>,
+    pub closing: Playing,
+    pub before: Shift,
     pub on: Name,
     pub origin: Origin,
 }
 
 pub(crate) struct PanelLook {
     pub panel: LayerSurface,
-    pub opening: Moving<f64>,
+    pub opening: Option<Playing>,
     left: Option<(GlesTexture, Spot, Name)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    Slide,
+    SlideVertical,
+    Fade,
 }
 
 pub(crate) struct Switch {
     pub from: u32,
     pub part: Moving<f64>,
-    pub kind: Switching,
+    pub kind: Way,
     pub is_forward: bool,
 }
 
@@ -119,20 +123,88 @@ impl Pace {
         }
     }
 
-    fn length(self, usual: u32) -> Duration {
+    fn length(self, usual: Duration) -> Duration {
         if self.speed > 0.0 {
-            Duration::from_millis(usual.into()).div_f64(self.speed)
+            usual.div_f64(self.speed)
         } else {
             Duration::ZERO
         }
     }
 
     pub(crate) fn start<T: Mix>(self, from: T, to: T, now: Duration, usual: u32) -> Moving<T> {
-        Moving::between(from, to, now, self.length(usual), self.curve)
+        let length = self.length(Duration::from_millis(usual.into()));
+        Moving::between(from, to, now, length, self.curve.into())
     }
 
-    fn go<T: Mix>(self, moving: &mut Moving<T>, to: T, now: Duration, usual: u32) {
-        moving.go(to, now, self.length(usual), self.curve);
+    pub(crate) fn go<T: Mix>(self, moving: &mut Moving<T>, to: T, now: Duration, timing: Timing) {
+        moving.go(to, now, self.length(timing.length), timing.easing);
+    }
+
+    fn play(self, animation: &Animation, now: Duration) -> Option<Playing> {
+        let length = self.length(animation.timing.length);
+        (!length.is_zero()).then(|| Playing {
+            animation: animation.clone(),
+            start: now,
+            length,
+        })
+    }
+}
+
+impl Playing {
+    fn nothing() -> Self {
+        let timing = Timing {
+            length: Duration::ZERO,
+            easing: Easing::LINEAR,
+        };
+        Self {
+            animation: Animation {
+                name: String::new(),
+                frames: Arc::default(),
+                timing,
+                is_endless: false,
+                is_back: false,
+                turns_back: false,
+            },
+            start: Duration::ZERO,
+            length: Duration::ZERO,
+        }
+    }
+
+    pub fn is_moving(&self, now: Duration) -> bool {
+        now < self.start + self.length
+    }
+
+    pub fn shift(&self, now: Duration) -> Shift {
+        if !self.is_moving(now) {
+            return Shift::NONE;
+        }
+        let past = now.saturating_sub(self.start).as_secs_f64();
+        self.animation.at(past / self.length.as_secs_f64())
+    }
+}
+
+impl Ghost {
+    pub fn still(texture: GlesTexture, place: Spot, on: Name, origin: Origin) -> Self {
+        Self {
+            id: Id::new(),
+            texture,
+            place,
+            is_see_through: true,
+            closing: Playing::nothing(),
+            before: Shift::NONE,
+            on,
+            origin,
+        }
+    }
+}
+
+impl Ids {
+    pub fn new() -> Self {
+        Self {
+            border: Id::new(),
+            shadows: (0..2 * MOST_SHADOWS).map(|_| Id::new()).collect(),
+            bar: Id::new(),
+        }
     }
 }
 
@@ -141,15 +213,14 @@ impl Look {
         Self {
             place: Moving::still(place),
             frame: Moving::still(1.0),
-            ring: Moving::still(Ring::default()),
-            glow: Moving::still(0.0),
-            opacity: Moving::still(1.0),
-            opening: Moving::still(1.0),
-            border: Id::new(),
-            shadow: Id::new(),
-            halo: Id::new(),
-            bar: Id::new(),
+            style: Moving::still(Arc::default()),
+            dress: Dress::default(),
+            ids: Ids::new(),
             wobble: None,
+            playing: None,
+            speed: 0.0,
+            facts: None,
+            mark: 0,
             is_new: true,
             is_landing: false,
             picture: None,
@@ -170,20 +241,73 @@ impl Look {
     pub fn starts_at(&mut self, place: Spot, frame: f64) {
         self.place = Moving::still(place);
         self.frame = Moving::still(frame);
-        self.opening = Moving::still(1.0);
+        self.playing = None;
         self.is_new = false;
     }
 
+    pub fn is_dressed(&self, facts: &Facts, mark: u64) -> bool {
+        self.mark == mark && self.facts.as_ref() == Some(facts)
+    }
+
+    pub fn wear(&mut self, plan: Plan, facts: Facts, mark: u64, now: Duration, pace: Option<Pace>) {
+        let next = plan.window.clone();
+        let pace = pace.filter(|_| !self.is_new);
+        if let Some(pace) = pace {
+            let before = self.style.end();
+            if let Some(once) = next.once().filter(|once| before.once() != Some(once)) {
+                self.playing = pace.play(once, now);
+            }
+            let timing = next.fades;
+            pace.go(&mut self.style, next, now, timing);
+        } else {
+            self.style = Moving::still(next);
+        }
+        self.dress.follow(plan, &facts, now, pace);
+        self.facts = Some(facts);
+        self.mark = mark;
+    }
+
+    pub fn shift(&self, now: Duration) -> Shift {
+        let playing = self.playing.as_ref();
+        let own = playing.map_or(Shift::NONE, |playing| playing.shift(now));
+        let style = self.style.end();
+        if self.speed > 0.0 && style.is_endless() {
+            own.and(style.endless(now.mul_f64(self.speed)))
+        } else {
+            own
+        }
+    }
+
+    fn is_endless(&self) -> bool {
+        self.speed > 0.0 && self.style.end().is_endless()
+    }
+
+    fn moves(&self, now: Duration) -> bool {
+        self.place.is_moving(now) || self.frame.is_moving(now)
+    }
+
     pub fn changes_shape(&self, now: Duration) -> bool {
-        self.place.is_moving(now) || self.frame.is_moving(now) || self.opening.is_moving(now)
+        self.moves(now) || !self.shift(now).is_still()
     }
 
     pub fn is_moving(&self, now: Duration) -> bool {
-        self.changes_shape(now)
-            || self.ring.is_moving(now)
-            || self.glow.is_moving(now)
-            || self.opacity.is_moving(now)
+        let is_playing = |playing: &Playing| playing.is_moving(now);
+        self.moves(now)
+            || self.playing.as_ref().is_some_and(is_playing)
+            || self.style.is_moving(now)
+            || self.dress.is_moving(now)
             || self.wobble.as_ref().is_some_and(|wobble| !wobble.is_flat())
+    }
+}
+
+impl Way {
+    fn of(animation: &Animation) -> Option<Self> {
+        match animation.name.as_str() {
+            "slide" => Some(Self::Slide),
+            "slide-vertical" => Some(Self::SlideVertical),
+            "fade" => Some(Self::Fade),
+            _ => None,
+        }
     }
 }
 
@@ -201,14 +325,15 @@ impl Stance {
     }
 }
 
-pub(crate) fn grown(place: Spot, by: f64) -> Spot {
-    let size = place.size.upscale(by);
+pub(crate) fn shifted(place: Spot, shift: &Shift) -> Spot {
+    let [across, down] = shift.scale;
+    let size = Size::from((place.size.w * across, place.size.h * down));
     let spare = (place.size - size).downscale(2.0).to_point();
-    Spot::new(place.loc + spare, size)
-}
-
-pub(crate) fn growth(opening: f64) -> f64 {
-    SMALL + (1.0 - SMALL) * opening
+    let by = (
+        shift.by[0] + shift.part[0] * place.size.w,
+        shift.by[1] + shift.part[1] * place.size.h,
+    );
+    Spot::new(place.loc + spare + Point::from(by), size)
 }
 
 pub(crate) fn is_see_through(surface: &WlSurface) -> bool {
@@ -248,43 +373,40 @@ impl Pane {
     pub(crate) fn follow(
         &mut self,
         now: Duration,
-        animations: &Animations,
+        pace: Pace,
         is_shown: bool,
         jumps: bool,
-        paint: Paint,
+        opening: Option<&Animation>,
     ) {
-        let pace = Pace::of(animations);
         let place = self.area.to_f64();
         let frame = if self.is_fullscreen { 0.0 } else { 1.0 };
         let look = &mut self.look;
+        look.speed = pace.speed;
         let is_first = std::mem::take(&mut look.is_new);
-        if is_first || !is_shown || jumps || !animations.movement {
+        if is_first || !is_shown || jumps {
             look.place = Moving::still(place);
             look.frame = Moving::still(frame);
         } else {
-            pace.go(&mut look.place, place, now, MOVING);
-            pace.go(&mut look.frame, frame, now, MOVING);
-        }
-        if is_first || !is_shown {
-            look.ring = Moving::still(paint.ring);
-            look.glow = Moving::still(paint.glow);
-            look.opacity = Moving::still(paint.opacity);
-        } else {
-            pace.go(&mut look.ring, paint.ring, now, COLOURING);
-            pace.go(&mut look.glow, paint.glow, now, COLOURING);
-            pace.go(&mut look.opacity, paint.opacity, now, COLOURING);
+            let timing = look.style.end().moves;
+            pace.go(&mut look.place, place, now, timing);
+            pace.go(&mut look.frame, frame, now, timing);
         }
         if !is_shown {
-            look.opening = Moving::still(1.0);
-        } else if is_first && animations.windows != Opening::None {
-            look.opening = pace.start(0.0, 1.0, now, OPENING);
+            look.playing = None;
+        } else if is_first {
+            look.playing = opening.and_then(|opening| pace.play(opening, now));
         }
+    }
+
+    pub(crate) fn is_new(&self) -> bool {
+        self.look.is_new
     }
 
     pub(crate) fn follow_client(&mut self, now: Duration, animations: &Animations) {
         let place = self.area.to_f64();
         if self.look.place.is_moving(now) {
-            Pace::of(animations).go(&mut self.look.place, place, now, MOVING);
+            let timing = self.look.style.end().moves;
+            Pace::of(animations).go(&mut self.look.place, place, now, timing);
         } else {
             self.look.place = Moving::still(place);
         }
@@ -309,12 +431,12 @@ impl State {
         let size = monitor.area.size.to_f64();
         let side = if switch.is_forward { 1.0 } else { -1.0 };
         let far = |by: f64| match switch.kind {
-            Switching::Slide => (by * side * size.w, 0.0).into(),
-            Switching::SlideVertical => (0.0, by * side * size.h).into(),
-            _ => Point::default(),
+            Way::Slide => (by * side * size.w, 0.0).into(),
+            Way::SlideVertical => (0.0, by * side * size.h).into(),
+            Way::Fade => Point::default(),
         };
         let alpha = |alpha: f64| match switch.kind {
-            Switching::Fade => alpha.clamp(0.0, 1.0),
+            Way::Fade => alpha.clamp(0.0, 1.0),
             _ => 1.0,
         };
         vec![
@@ -333,9 +455,10 @@ impl State {
 
     pub(crate) fn switch_space(&mut self, name: &Name, to: u32) {
         let now = self.now();
-        let animations = &self.config.animations;
-        let (pace, kind) = (Pace::of(animations), animations.workspaces);
-        let is_moving = kind != Switching::None && animations.enabled;
+        let pace = Pace::of(&self.config.animations);
+        let style = self.space_style(name, to);
+        let own = style.animations.first();
+        let own = own.and_then(|own| Some((Way::of(own)?, pace.play(own, now)?)));
         let Some(monitor) = self.monitor_mut(name) else {
             return;
         };
@@ -343,17 +466,23 @@ impl State {
         if from == to {
             return;
         }
-        if !is_moving {
+        let Some((kind, playing)) = own else {
             monitor.switch = None;
             return;
-        }
+        };
         let known = monitor.switch.take();
         let back = known
             .filter(|known| known.from == to && known.kind == kind && known.part.is_moving(now));
         let start = back.map_or(0.0, |known| 1.0 - known.part.at(now));
         monitor.switch = Some(Switch {
             from,
-            part: pace.start(start, 1.0, now, SWITCHING),
+            part: Moving::between(
+                start,
+                1.0,
+                now,
+                playing.length,
+                playing.animation.timing.easing,
+            ),
             kind,
             is_forward: to > from,
         });
@@ -382,14 +511,17 @@ impl State {
         let mut switches = monitor.switch.iter();
         switches.any(|switch| switch.part.is_moving(now))
             || self.panes.iter().any(|pane| {
-                pane.look.is_moving(now)
+                let is_moving =
+                    pane.look.is_moving(now) || (pane.look.is_endless() && self.is_visible(pane));
+                is_moving
                     && (self.monitor_of(pane.space).name == monitor.name
                         || self.drawn_area(pane).overlaps(monitor.area))
             })
             || monitor.zoom.is_moving(now)
             || self.ghosts.iter().any(|ghost| ghost.on == monitor.name)
             || self.panel_looks.iter().any(|look| {
-                look.opening.is_moving(now)
+                let mut opening = look.opening.iter();
+                opening.any(|own| own.is_moving(now))
                     && layer_map_for_output(&monitor.output)
                         .layers()
                         .any(|panel| *panel == look.panel)
@@ -398,7 +530,7 @@ impl State {
 
     pub(crate) fn finish_movements(&mut self) {
         let now = self.moment;
-        self.ghosts.retain(|ghost| ghost.fading.is_moving(now));
+        self.ghosts.retain(|ghost| ghost.closing.is_moving(now));
         for pane in &mut self.panes {
             pane.look.is_landing &= pane.look.place.is_moving(now);
         }
@@ -408,16 +540,30 @@ impl State {
         self.step_wobbles();
     }
 
-    fn leaves_windows(&self) -> bool {
-        let animations = &self.config.animations;
-        animations.enabled && animations.windows != Opening::None && self.shows_frames()
+    fn animation_with(&self, facts: &Facts, mood: Mood) -> Option<Animation> {
+        let mut facts = facts.clone();
+        facts.moods.push(mood);
+        facts.window_style(&self.look.sheet).once().cloned()
+    }
+
+    pub(crate) fn opening_for(&self, pane: &Pane) -> Option<Animation> {
+        let facts = pane.look.facts.as_ref()?;
+        self.animation_with(facts, Mood::Opening)
+    }
+
+    fn closing_for(&self, pane: &Pane) -> Option<Playing> {
+        let pace = Pace::of(&self.config.animations);
+        let facts = pane.look.facts.as_ref().filter(|_| self.shows_frames())?;
+        let closing = self.animation_with(facts, Mood::Closing)?;
+        pace.play(&closing, self.now())
     }
 
     fn remember_window(&mut self, window: &Window) {
         let Some(pane) = self.pane(window) else {
             return;
         };
-        if pane.look.picture.is_some() || !self.leaves_windows() || !self.is_visible(pane) {
+        if pane.look.picture.is_some() || !self.is_visible(pane) || self.closing_for(pane).is_none()
+        {
             return;
         }
         let Some(surface) = surface_of(window) else {
@@ -437,11 +583,11 @@ impl State {
     pub(crate) fn leave_window(&mut self, window: &Window) {
         self.remember_window(window);
         let now = self.now();
-        let animations = &self.config.animations;
-        let fading = Pace::of(animations).start(1.0, 0.0, now, CLOSING);
-        let grows = animations.windows == Opening::Grow;
+        let pane = self.pane(window);
+        let Some(closing) = pane.and_then(|pane| self.closing_for(pane)) else {
+            return;
+        };
         let carried = self.pane(window).and_then(|pane| self.carried(pane));
-        let bar = self.pane(window).and_then(|pane| self.look_of_bar(pane));
         let Some(pane) = self.pane_mut(window) else {
             return;
         };
@@ -449,54 +595,74 @@ impl State {
             return;
         };
         let look = &pane.look;
-        let frame = look.frame.at(now);
-        let origin = Origin::Window {
+        let origin = Origin::Window(Box::new(Left {
             space: pane.space,
             is_floating: !pane.is_tiled() || carried.is_some(),
             thickness: pane.thickness.into(),
-            ring: look.ring.at(now),
-            glow: look.glow.at(now),
-            grows,
-            frame,
-        };
-        let (mut place, opacity) = (look.place.at(now), look.opacity.at(now));
+            bar: pane.bar.into(),
+            frame: look.frame.at(now),
+            style: look.style.clone(),
+            dress: look.dress.clone(),
+            ids: Ids::new(),
+        }));
+        let (mut place, before) = (look.place.at(now), look.shift(now));
         place.loc += carried.unwrap_or_default().to_f64();
-        let (space, is_fullscreen) = (pane.space, pane.is_fullscreen);
+        let space = pane.space;
         self.ghosts.push(Ghost {
             id: Id::new(),
-            border: Id::new(),
-            shadow: Id::new(),
-            halo: Id::new(),
-            title: Id::new(),
-            bar,
             texture,
             place,
-            opacity: if is_fullscreen { 1.0 } else { opacity },
             is_see_through: surface_of(window).as_ref().is_some_and(is_see_through),
-            fading,
+            closing,
+            before: Shift {
+                turn: before.turn,
+                ..Shift::NONE
+            },
             on: self.monitor_of(space).name.clone(),
             origin,
         });
     }
 
-    fn is_animated(&self, panel: &LayerSurface) -> bool {
-        self.config.animations.enabled
-            && self.config.animations.panels
-            && matches!(panel.layer(), Layer::Top | Layer::Overlay)
-            && !self.config.panels.is_plain(panel.namespace())
+    pub(crate) fn panel_style(
+        &self,
+        monitor: &str,
+        panel: &LayerSurface,
+        mood: Option<Mood>,
+    ) -> Arc<Style> {
+        let mut tree = Tree::default();
+        let at = panel_in(&mut tree, monitor, panel.namespace(), mood);
+        self.look.sheet.styles(&tree, at)
+    }
+
+    fn monitor_under(&self, panel: &LayerSurface) -> Option<&Monitor> {
+        self.monitors.iter().find(|monitor| {
+            let map = layer_map_for_output(&monitor.output);
+            map.layers().any(|known| known == panel)
+        })
+    }
+
+    fn panel_animation(&self, panel: &LayerSurface, mood: Mood) -> Option<Playing> {
+        if !matches!(panel.layer(), Layer::Top | Layer::Overlay) {
+            return None;
+        }
+        let name = self.monitor_under(panel).map(|monitor| &*monitor.name);
+        let style = self.panel_style(name.unwrap_or_default(), panel, Some(mood));
+        Pace::of(&self.config.animations).play(style.once()?, self.now())
     }
 
     pub(crate) fn show_panel(&mut self, panel: &LayerSurface) {
-        if !self.is_animated(panel) || !self.shows_frames() {
+        if !self.shows_frames() {
             return;
         }
-        let pace = Pace::of(&self.config.animations);
+        let opening = self.panel_animation(panel, Mood::Opening);
         self.panel_looks.retain(|look| look.panel != *panel);
-        self.panel_looks.push(PanelLook {
-            panel: panel.clone(),
-            opening: pace.start(0.0, 1.0, self.now(), PANELS),
-            left: None,
-        });
+        if opening.is_some() || self.panel_animation(panel, Mood::Closing).is_some() {
+            self.panel_looks.push(PanelLook {
+                panel: panel.clone(),
+                opening,
+                left: None,
+            });
+        }
     }
 
     fn remember_panel(&mut self, surface: &WlSurface) {
@@ -525,6 +691,7 @@ impl State {
 
     pub(crate) fn hide_panel(&mut self, panel: &LayerSurface) {
         self.remember_panel(panel.wl_surface());
+        let closing = self.panel_animation(panel, Mood::Closing);
         let Some(at) = self
             .panel_looks
             .iter()
@@ -533,25 +700,21 @@ impl State {
             return;
         };
         let look = self.panel_looks.remove(at);
-        let Some((texture, place, on)) = look.left else {
+        let (Some((texture, place, on)), Some(closing)) = (look.left, closing) else {
             return;
         };
         let now = self.now();
-        let start = look.opening.at(now).clamp(0.0, 1.0);
+        let before = look.opening.map_or(Shift::NONE, |own| own.shift(now));
+        let style = self.panel_style(&on, panel, None);
         self.ghosts.push(Ghost {
             id: Id::new(),
-            border: Id::new(),
-            shadow: Id::new(),
-            halo: Id::new(),
-            title: Id::new(),
-            bar: None,
             texture,
             place,
-            opacity: 1.0,
             is_see_through: true,
-            fading: Pace::of(&self.config.animations).start(start, 0.0, now, PANELS),
+            closing,
+            before,
             on,
-            origin: Origin::Panel(panel.layer()),
+            origin: Origin::Panel(panel.layer(), style),
         });
         self.redraw = true;
     }
@@ -564,9 +727,33 @@ impl State {
         }
     }
 
-    pub(crate) fn opening_of(&self, panel: &LayerSurface) -> f64 {
+    pub(crate) fn shift_of(&self, panel: &LayerSurface) -> Shift {
         let look = self.panel_looks.iter().find(|look| look.panel == *panel);
-        look.map_or(1.0, |look| look.opening.at(self.moment).clamp(0.0, 1.0))
+        let opening = look.and_then(|look| look.opening.as_ref());
+        opening.map_or(Shift::NONE, |own| own.shift(self.moment))
+    }
+
+    pub(crate) fn restyle(&mut self) -> bool {
+        let (now, pace) = (self.now(), Pace::of(&self.config.animations));
+        let (sheet, mark) = (self.look.sheet.clone(), self.look.mark());
+        let known: Vec<(Facts, bool)> = self
+            .panes
+            .iter()
+            .map(|pane| (self.facts_of(pane), self.is_visible(pane)))
+            .collect();
+        let mut has_new_sizes = false;
+        for (pane, (facts, is_shown)) in self.panes.iter_mut().zip(known) {
+            if pane.look.is_dressed(&facts, mark) {
+                continue;
+            }
+            let plan = facts.plan(&sheet);
+            let sizes = (plan.thickness(), plan.bar());
+            has_new_sizes |= sizes != (pane.thickness, pane.bar);
+            (pane.thickness, pane.bar) = sizes;
+            let pace = is_shown.then_some(pace);
+            pane.look.wear(plan, facts, mark, now, pace);
+        }
+        has_new_sizes
     }
 }
 
@@ -575,24 +762,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_grow_around_their_middle() {
+    fn windows_are_moved_and_grow_around_their_middle() {
         let place = Spot::new((100.0, 50.0).into(), (200.0, 100.0).into());
-        assert_eq!(grown(place, 1.0), place);
-        assert_eq!(
-            grown(place, 0.5),
-            Spot::new((150.0, 75.0).into(), (100.0, 50.0).into())
-        );
-        assert!((growth(0.0) - 0.96).abs() < 1e-9);
-        assert!((growth(1.0) - 1.0).abs() < 1e-9);
+        assert_eq!(shifted(place, &Shift::NONE), place);
+        let half = Shift {
+            scale: [0.5; 2],
+            ..Shift::NONE
+        };
+        let small = Spot::new((150.0, 75.0).into(), (100.0, 50.0).into());
+        assert_eq!(shifted(place, &half), small);
+        let moved = Shift {
+            by: [10.0, 0.0],
+            part: [0.0, -1.0],
+            ..Shift::NONE
+        };
+        assert_eq!(shifted(place, &moved).loc, (110.0, -50.0).into());
+        assert!(!moved.is_still() && Shift::NONE.is_still());
     }
 
     #[test]
     fn the_speed_changes_the_length() {
+        let usual = Duration::from_millis(300);
         let mut animations = Animations::default();
-        assert_eq!(Pace::of(&animations).length(300).as_millis(), 300);
+        assert_eq!(Pace::of(&animations).length(usual).as_millis(), 300);
         animations.speed = 200;
-        assert_eq!(Pace::of(&animations).length(300).as_millis(), 150);
+        assert_eq!(Pace::of(&animations).length(usual).as_millis(), 150);
         animations.enabled = false;
-        assert_eq!(Pace::of(&animations).length(300), Duration::ZERO);
+        assert_eq!(Pace::of(&animations).length(usual), Duration::ZERO);
     }
 }

@@ -1,4 +1,5 @@
 use crate::aside::HIDDEN;
+use crate::css::{Size as Length, Style};
 use crate::layouts::Way;
 use crate::state::State;
 use crate::tree::Area;
@@ -6,10 +7,9 @@ use crate::windows::{Mode, Pane};
 use smithay::backend::renderer::element::Id;
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Point, Rectangle, Size};
+use std::sync::Arc;
 
 const MARK: (f64, f64) = (24.0, 4.0);
-const SPACE: f64 = 6.0;
-const ABOVE: f64 = 8.0;
 const REACH: f64 = 5.0;
 
 pub(crate) struct Tab {
@@ -67,14 +67,23 @@ impl Tabs {
     }
 }
 
-pub(crate) fn marks_above(place: Mark, count: usize, highest: f64) -> Vec<Mark> {
-    let count = u32::try_from(count).unwrap_or_default();
-    let whole = f64::from(count) * (MARK.0 + SPACE) - SPACE;
-    let left = place.loc.x + (place.size.w - whole) / 2.0;
-    let top = (place.loc.y - ABOVE).max(highest + 2.0);
-    let places = (0..count).map(|at| left + f64::from(at) * (MARK.0 + SPACE));
-    let marks = places.map(|at| Mark::new((at, top).into(), MARK.into()));
-    marks.collect()
+fn size_of(style: &Style) -> (f64, f64) {
+    let length = |own: Option<Length>, usual: f64| own.map_or(usual, |own| own.of(usual));
+    (length(style.width, MARK.0), length(style.height, MARK.1))
+}
+
+pub(crate) fn marks_above(place: Mark, styles: &[Arc<Style>], highest: f64) -> Vec<Mark> {
+    let wide = |style: &Arc<Style>| size_of(style).0 + style.margin[1] + style.margin[3];
+    let whole: f64 = styles.iter().map(wide).sum();
+    let mut x = place.loc.x + (place.size.w - whole) / 2.0;
+    let mark = |style: &Arc<Style>| {
+        let ((width, height), [_, right, bottom, left]) = (size_of(style), style.margin);
+        let top = (place.loc.y - height - bottom).max(highest + 2.0);
+        let own = Mark::new((x + left, top).into(), (width, height).into());
+        x += left + width + right;
+        own
+    };
+    styles.iter().map(mark).collect()
 }
 
 impl State {
@@ -169,8 +178,7 @@ impl State {
             pane.look.opens_again();
         }
         if self.pane(window).is_some_and(Pane::is_in_tree) {
-            let bounds = self.workarea(self.monitor_of(space));
-            let gap = self.config.windows.gap;
+            let (bounds, gap) = (self.workarea(space), self.gap_in(space));
             if let Some(space) = self.space_mut(space) {
                 space.tiles.insert(window, Some(&next), bounds, gap);
             }
@@ -221,26 +229,39 @@ impl State {
         self.focus(Some(window.clone()));
     }
 
-    pub(crate) fn tab_under(&self, at: Point<f64, Logical>) -> Option<Window> {
+    pub(crate) fn marks_of(&self, pane: &Pane, place: Mark) -> Vec<(&Tab, Mark, Arc<Style>)> {
+        let own = |tab: &Tab| self.pane(&tab.window).map(|pane| pane.id);
+        let known = pane.look.dress.marks(self.moment);
+        let tabs = self.tabs_of(pane).iter().filter_map(|tab| {
+            let style = known.iter().find(|(id, _)| Some(*id) == own(tab))?;
+            Some((tab, style.1.clone()))
+        });
+        let (tabs, styles): (Vec<&Tab>, Vec<Arc<Style>>) = tabs.unzip();
+        let highest = f64::from(self.monitor_of(pane.space).area.loc.y);
+        let marks = marks_above(place, &styles, highest);
+        let both = tabs.into_iter().zip(marks).zip(styles);
+        both.map(|((tab, mark), style)| (tab, mark, style))
+            .collect()
+    }
+
+    pub(crate) fn mark_under(&self, at: Point<f64, Logical>) -> Option<(Window, Window)> {
         let monitor = self.monitor_at(at);
         if self.is_locked() || self.fullscreen_in(monitor.space).is_some() {
             return None;
         }
-        let highest = f64::from(monitor.area.loc.y);
-        let has_marks = |pane: &&Pane| pane.bar == 0 && self.is_visible(pane);
+        let has_marks = |pane: &&Pane| self.tabs_of(pane).len() > 1 && self.is_visible(pane);
         let mut shown = self.panes.iter().filter(has_marks);
         shown.find_map(|pane| {
-            let tabs = self.tabs_of(pane);
-            let marks = marks_above(pane.area.to_f64(), tabs.len(), highest);
-            let mut both = tabs.iter().zip(marks).filter(|_| tabs.len() > 1);
-            let found = both.find(|(_, mark)| {
+            let marks = self.marks_of(pane, pane.area.to_f64());
+            let found = marks.into_iter().find(|(_, mark, style)| {
+                let [_, right, _, left] = style.margin;
                 let wide = Mark::new(
-                    mark.loc - Point::from((SPACE / 2.0, REACH)),
-                    mark.size + Size::from((SPACE, 2.0 * REACH)),
+                    mark.loc - Point::from((left, REACH)),
+                    mark.size + Size::from((left + right, 2.0 * REACH)),
                 );
                 wide.contains(at)
             });
-            found.map(|(tab, _)| tab.window.clone())
+            found.map(|(tab, ..)| (pane.window.clone(), tab.window.clone()))
         })
     }
 }
@@ -265,11 +286,17 @@ mod tests {
     #[test]
     fn marks_stand_above_the_middle_of_the_window() {
         let place = Mark::new((100.0, 50.0).into(), (200.0, 100.0).into());
-        let marks = marks_above(place, 2, 0.0);
+        let style = Style {
+            margin: [0.0, 3.0, 4.0, 3.0],
+            ..Style::default()
+        };
+        let style = Arc::new(style);
+        let both = [style.clone(), style];
+        let marks = marks_above(place, &both, 0.0);
         assert_eq!(marks[0], Mark::new((173.0, 42.0).into(), MARK.into()));
         assert_eq!(marks[1], Mark::new((203.0, 42.0).into(), MARK.into()));
-        let high = marks_above(Mark::new((0.0, 0.0).into(), place.size), 2, 0.0);
+        let high = marks_above(Mark::new((0.0, 0.0).into(), place.size), &both, 0.0);
         assert_eq!(high[0].loc.y, 2.0);
-        assert!(marks_above(place, 0, 0.0).is_empty());
+        assert!(marks_above(place, &[], 0.0).is_empty());
     }
 }

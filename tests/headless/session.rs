@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(20);
+const PATIENCE: u32 = 100;
 const STEP: Duration = Duration::from_millis(20);
 const STILL: Duration = Duration::from_millis(2500);
 const SMALL: u64 = 1024;
@@ -150,16 +151,7 @@ impl Session {
     pub fn picture(&self, screen: &str) -> Picture {
         let file = self.folder.join("picture.png");
         self.ask(&format!("screenshot {} {screen}", file.display()));
-        let decoder = png::Decoder::new(BufReader::new(File::open(file).unwrap()));
-        let mut reader = decoder.read_info().unwrap();
-        let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut bytes).unwrap();
-        Picture {
-            width: info.width as usize,
-            height: info.height as usize,
-            channels: info.color_type.samples(),
-            bytes,
-        }
+        Picture::read(&file)
     }
 
     pub fn status(&self, name: &str) -> u64 {
@@ -201,6 +193,13 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        let _ = self.try_ask(&["dispatch", "exit"]);
+        for _ in 0..PATIENCE {
+            if !matches!(self.program.try_wait(), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(STEP);
+        }
         for program in [Some(&mut self.program), self.bus_program.as_mut()]
             .into_iter()
             .flatten()
@@ -213,6 +212,19 @@ impl Drop for Session {
 }
 
 impl Picture {
+    pub fn read(file: &Path) -> Self {
+        let decoder = png::Decoder::new(BufReader::new(File::open(file).unwrap()));
+        let mut reader = decoder.read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        Self {
+            width: info.width as usize,
+            height: info.height as usize,
+            channels: info.color_type.samples(),
+            bytes,
+        }
+    }
+
     pub fn at(&self, x: usize, y: usize) -> [u8; 3] {
         let start = (y * self.width + x) * self.channels;
         [

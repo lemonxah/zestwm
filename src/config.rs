@@ -1,10 +1,13 @@
 use crate::binds::{Action, Keys, Shortcut};
+use crate::css::Off;
 use crate::displays::Displays;
 use crate::layouts::{Layout, Way};
 use crate::motion::Curve;
+use crate::palette::{self, Palette, USUAL_FILE};
 use crate::picker::{Format, SIZES, ZOOMS};
 use crate::player::keys_in;
 use crate::rules::{self, Rule};
+use crate::style::{Bars, Sketch};
 use serde::Deserialize;
 use smithay::input::keyboard::{XkbConfig, xkb};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,7 +32,6 @@ pub const DELAYS: (i32, i32) = (100, 2000);
 pub const RATES: (i32, i32) = (1, 100);
 pub const SPEEDS: (i32, i32) = (-100, 100);
 pub const FINGERS: (i32, i32) = (0, 5);
-pub const BAR_HEIGHTS: (i32, i32) = (18, 60);
 const DISPLAYS: &str = "displays";
 const WINDOWS: &str = "window";
 
@@ -39,6 +41,7 @@ pub type Change = (String, Option<toml_edit::Value>);
 #[serde(default, rename_all = "kebab-case")]
 pub struct Config {
     pub terminal: String,
+    pub theme: Theme,
     pub windows: Windows,
     pub gradient: Gradient,
     pub shadow: Shadow,
@@ -56,13 +59,15 @@ pub struct Config {
     pub rules: BTreeMap<String, u32>,
     pub layout: Layouts,
     pub workspaces: BTreeMap<String, String>,
-    pub bars: Bars,
+    pub bars: Sketch,
     pub x11: X11,
     pub window: Vec<Rule>,
     pub devices: BTreeMap<String, String>,
     pub pads: BTreeMap<String, String>,
     pub environment: BTreeMap<String, String>,
     pub displays: Displays,
+    #[serde(skip)]
+    pub off: Off,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -88,24 +93,12 @@ pub struct Layouts {
     pub tiles: Layout,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Side {
-    Left,
-    #[default]
-    Right,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
-pub struct Bars {
-    pub height: i32,
-    pub active: String,
-    pub inactive: String,
-    pub text: String,
-    pub inactive_text: String,
-    pub buttons: Side,
-    pub tabs: bool,
+pub struct Theme {
+    pub name: String,
+    pub colours: String,
+    pub style: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -267,8 +260,8 @@ impl Default for Windows {
             rounding: 10,
             opacity: 100,
             inactive_opacity: 100,
-            active: "#00d9fb".into(),
-            inactive: "#3d494c".into(),
+            active: "accent".into(),
+            inactive: "border".into(),
             focus_follows_mouse: true,
             resize_on_border: true,
             over_fullscreen: String::new(),
@@ -276,16 +269,12 @@ impl Default for Windows {
     }
 }
 
-impl Default for Bars {
+impl Default for Theme {
     fn default() -> Self {
         Self {
-            height: 28,
-            active: "#12414c".into(),
-            inactive: "#0b1c20".into(),
-            text: "#e6f1f3".into(),
-            inactive_text: "#8fa5aa".into(),
-            buttons: Side::default(),
-            tabs: true,
+            name: "glass".into(),
+            colours: USUAL_FILE.into(),
+            style: "zestwm/style.css".into(),
         }
     }
 }
@@ -306,8 +295,8 @@ impl Default for Gradient {
     fn default() -> Self {
         Self {
             enabled: false,
-            middle: "#a8cbe2".into(),
-            end: "#a4caf5".into(),
+            middle: "accent 50% accent-second".into(),
+            end: "accent-second".into(),
             angle: 45,
         }
     }
@@ -320,7 +309,7 @@ impl Default for Glow {
             range: 7,
             falloff: 3,
             opacity: 13,
-            colour: "#00d9fb".into(),
+            colour: "accent".into(),
         }
     }
 }
@@ -358,18 +347,6 @@ impl Default for Panels {
         Self {
             plain: "selection, hyprpicker".into(),
         }
-    }
-}
-
-impl Side {
-    pub const ALL: [(Self, &'static str, &'static str); 2] = [
-        (Self::Left, "left", "Left"),
-        (Self::Right, "right", "Right"),
-    ];
-
-    pub fn name(self) -> &'static str {
-        let own = Self::ALL.iter().find(|(known, ..)| *known == self);
-        own.map_or("right", |(_, name, _)| name)
     }
 }
 
@@ -476,10 +453,27 @@ pub(crate) fn within(name: &str, number: i32, (min, max): (i32, i32)) -> Result<
     }
 }
 
+fn switched_off(text: &str) -> Off {
+    let document = text.parse::<DocumentMut>().unwrap_or_default();
+    let is_off = |section: &str, name: &str| {
+        let own = document.get(section).and_then(|section| section.get(name));
+        own.and_then(Item::as_bool) == Some(false)
+    };
+    Off {
+        shadows: is_off("shadow", "enabled"),
+        glow: is_off("glow", "enabled"),
+        gradients: is_off("gradient", "enabled"),
+        blur_in_windows: is_off("blur", "windows"),
+        blur_in_panels: is_off("blur", "panels"),
+        wobble: is_off("animations", "wobble"),
+    }
+}
+
 impl Config {
     pub fn read(text: &str) -> Result<Self, String> {
-        let config: Self =
+        let mut config: Self =
             toml_edit::de::from_str(text).map_err(|error| error.message().to_owned())?;
+        config.off = switched_off(text);
         within("windows.gap", config.windows.gap, GAPS)?;
         within("windows.outer-gap", config.windows.outer_gap, GAPS)?;
         within("windows.border", config.windows.border, BORDERS)?;
@@ -519,7 +513,7 @@ impl Config {
                 return Err(format!("workspaces.{number}: {name} is not a layout"));
             }
         }
-        within("bars.height", config.bars.height, BAR_HEIGHTS)?;
+        Bars::of([&config.bars])?;
         config.window.iter().try_for_each(Rule::check)?;
         let is_name = |name: &str| !name.is_empty() && !name.contains(['=', '\0']);
         if let Some(name) = config.environment.keys().find(|name| !is_name(name)) {
@@ -543,12 +537,8 @@ impl Config {
             &config.gradient.end,
             &config.shadow.colour,
             &config.glow.colour,
-            &config.bars.active,
-            &config.bars.inactive,
-            &config.bars.text,
-            &config.bars.inactive_text,
         ] {
-            colour(text).ok_or_else(|| format!("{text} is not a colour such as #00d9fb"))?;
+            palette::check(text)?;
         }
         if !config.keyboard.is_known() {
             return Err("this keyboard layout, variant or option is not known".into());
@@ -557,6 +547,20 @@ impl Config {
         config.special_keys()?;
         config.displays.check()?;
         Ok(config)
+    }
+
+    pub fn dyed(mut self, palette: &Palette) -> Self {
+        for text in [
+            &mut self.windows.active,
+            &mut self.windows.inactive,
+            &mut self.gradient.middle,
+            &mut self.gradient.end,
+            &mut self.shadow.colour,
+            &mut self.glow.colour,
+        ] {
+            *text = palette.dyed(text);
+        }
+        self
     }
 
     pub fn keys_of(&self, action: Action) -> &str {

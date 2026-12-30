@@ -24,7 +24,7 @@ impl State {
         let number = pane.space;
         let had_focus = self.focused() == Some(window);
         let monitor = self.monitor_of(number);
-        let (screen, bounds) = (monitor.area, self.workarea(monitor));
+        let (screen, bounds) = (monitor.area, self.workarea(number));
         self.leave_window(window);
         if let Some(space) = self.space_mut(number) {
             space.tiles.remove(window);
@@ -55,9 +55,8 @@ impl State {
         }
         let monitor = self.active_monitor();
         let (number, screen) = (monitor.space, monitor.area);
-        let bounds = self.workarea(monitor);
-        let gap = self.config.windows.gap;
         self.open_space(number);
+        let (bounds, gap) = (self.workarea(number), self.gap_in(number));
         let beside = self.last_tiled_in(number).cloned();
         let mut tiles_again = false;
         if let Some(pane) = self.pane_mut(window) {

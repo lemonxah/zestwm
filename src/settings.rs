@@ -1,8 +1,8 @@
 use crate::binds::Action;
 use crate::config::{
-    self, ANGLES, BAR_HEIGHTS, BLUR_PASSES, BLUR_SIZES, BORDERS, Change, Config, DELAYS, FALLOFFS,
-    FINGERS, GAPS, NOISES, OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS, SHADOW_RANGES,
-    SPEEDS, Side, Switching,
+    self, ANGLES, BLUR_PASSES, BLUR_SIZES, BORDERS, Change, Config, DELAYS, FALLOFFS, FINGERS,
+    GAPS, NOISES, OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS, SHADOW_RANGES, SPEEDS,
+    Switching,
 };
 use crate::devices;
 use crate::displays::{self, Shared};
@@ -10,19 +10,27 @@ use crate::layouts::{Layout, Way};
 use crate::motion::Curve;
 use crate::picker::{Format, SIZES, ZOOMS};
 use crate::portal::{self, Portal};
+use crate::programs::Opener;
 use crate::registered::{self, Registered, spelled, title_of};
 use crate::rules;
+use crate::sample::{Sample, Wish};
+use crate::screenshot;
 use crate::state::State;
+use crate::style::{Look, Uses};
 use crate::text;
+use crate::themes;
+use crate::titlebars;
 use serde_json::{Value, json};
 use smithay::reexports::calloop::channel::{self, Event, Sender};
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::Duration;
 use zbus::Connection;
-use zestshell_settings_protocol::service::{Provider, Tell, serve};
+use zestshell_settings_protocol::service::{Answer, Provider, Tell, serve};
 use zestshell_settings_protocol::{
-    Changes, Choice, Description, Field, Group, Kind, PROTOCOL, Page,
+    Changes, Choice, Description, Draw, Drawn, Field, Group, Kind, PROTOCOL, Page,
 };
 
 const SETTINGS: &str = "zestshell-settings";
@@ -55,6 +63,20 @@ const ENVIRONMENT: Listed = Listed {
 const LISTS: [Listed; 4] = [COMMANDS, STARTUP, RULES, ENVIRONMENT];
 const EXAMPLE: [u8; 3] = [0, 217, 251];
 const UNDONE_AFTER: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(5);
+const MOST_TRIES: u32 = 40;
+const PAUSE: Duration = Duration::from_millis(40);
+const MOST_PICTURES: usize = 48;
+const OF_THE_LOOK: [&str; 8] = [
+    "theme.",
+    "bars.",
+    "windows.",
+    "shadow.",
+    "glow.",
+    "gradient.",
+    "blur.",
+    "panels.",
+];
 
 #[derive(Clone, Copy)]
 struct Listed {
@@ -64,11 +86,13 @@ struct Listed {
     wants: &'static str,
 }
 
-pub enum Message {
+pub(crate) enum Message {
     Reload,
     Registered,
     Show,
     Tell(Tell),
+    Open(Opener),
+    Draw(Box<Wish>, mpsc::Sender<Result<Sample, String>>),
 }
 
 pub struct Settings {
@@ -297,53 +321,10 @@ fn layouts(config: &Config) -> Page {
             options.collect(),
         )
     });
-    let (own, usual) = (&config.bars, config::Bars::default());
-    let bars = vec![
-        number(
-            "bars.height",
-            "Height",
-            (own.height, usual.height),
-            range(BAR_HEIGHTS, 1),
-        )
-        .unit("px"),
-        Field::choice(
-            "bars.buttons",
-            "Side of the buttons",
-            own.buttons.name(),
-            usual.buttons.name(),
-            Side::ALL
-                .map(|(_, name, label)| Choice::new(name, label))
-                .into(),
-        ),
-        Field::toggle(
-            "bars.tabs",
-            "Titles above tiles with tabs",
-            own.tabs,
-            usual.tabs,
-        )
-        .help("Off shows small marks above the window."),
-        colour("bars.active", "Bar with focus", &own.active, &usual.active),
-        colour(
-            "bars.inactive",
-            "Bar without focus",
-            &own.inactive,
-            &usual.inactive,
-        ),
-        colour("bars.text", "Text with focus", &own.text, &usual.text),
-        colour(
-            "bars.inactive-text",
-            "Text without focus",
-            &own.inactive_text,
-            &usual.inactive_text,
-        ),
-    ];
     let groups = vec![
         Group::new("All workspaces", start)
             .note("What a workspace starts with. Shortcuts change it until the session ends."),
         Group::new("Single workspaces", spaces.collect()),
-        Group::new("Title bars", bars).note(
-            "In stacked mode for programs that do not draw their own, and in tabbed mode. A window rule decides for a single program.",
-        ),
     ];
     Page::new("Layout", groups)
 }
@@ -476,6 +457,7 @@ fn effects(config: &Config) -> Page {
         .help("Names of panels that get no blur and no animation, separated by commas."),
     ];
     let groups = vec![
+        Group::new("", vec![themes::preview(themes::EFFECTS)]),
         Group::new("Shadows", shadows),
         Group::new("Glow", glow(config)),
         Group::new("Blur", blur),
@@ -739,6 +721,7 @@ fn picker(config: &Config) -> Page {
 }
 
 fn pages(config: &Config, shared: &Shared, registered: &Registered) -> Vec<Page> {
+    let (look, _) = Look::of(config);
     let screens = shared.screens();
     let displays = config.displays.page(&screens, shared.is_tried());
     let pads = shared.pads();
@@ -748,6 +731,8 @@ fn pages(config: &Config, shared: &Shared, registered: &Registered) -> Vec<Page>
         shortcuts(config, registered),
         windows(config),
         layouts(config),
+        themes::page(config),
+        titlebars::page(config, &look),
         effects(config),
         animations(config),
         keyboard(config),
@@ -760,7 +745,24 @@ fn pages(config: &Config, shared: &Shared, registered: &Registered) -> Vec<Page>
         picker(config),
     ];
     let first = displays.into_iter().chain(others);
-    first.chain(placed).chain(last).collect()
+    let mut all: Vec<Page> = first.chain(placed).chain(last).collect();
+    let (uses, usual) = (look.uses(), themes::uses_of_the_theme(config));
+    let fields = all.iter_mut().flat_map(|page| &mut page.groups);
+    for field in fields.flat_map(|group| &mut group.fields) {
+        if let (Some(own), Some(usual)) = (uses.of(&field.id), usual.of(&field.id)) {
+            (field.value, field.usual) = (own.into(), usual.into());
+        }
+    }
+    let fields = all.iter_mut().flat_map(|page| &mut page.groups);
+    let fields = fields.flat_map(|group| &mut group.fields);
+    for field in fields.filter(|field| field.kind == Kind::Colour) {
+        for value in [&mut field.value, &mut field.usual] {
+            if let Some(text) = value.as_str() {
+                *value = look.palette.dyed(text).into();
+            }
+        }
+    }
+    all
 }
 
 pub fn values(
@@ -782,6 +784,10 @@ fn written(value: &Value) -> Option<toml_edit::Value> {
         Value::Bool(value) => Some((*value).into()),
         Value::Number(number) => number.as_f64().map(|number| (number.round() as i64).into()),
         Value::String(text) => Some(text.as_str().into()),
+        Value::Array(all) => {
+            let names: Vec<&str> = all.iter().filter_map(Value::as_str).collect();
+            Some(names.join(", ").into())
+        }
         _ => None,
     }
 }
@@ -798,6 +804,72 @@ fn listed_value(id: &str, text: &str) -> Result<toml_edit::Value, String> {
         Ok(number) if number > 0 => Ok(i64::from(number).into()),
         _ => Err(format!("{text} is not the number of a workspace")),
     }
+}
+
+fn with_effects(text: &str, wanted: &Changes) -> Result<String, String> {
+    let is_wanted = |id: &&str| wanted.contains_key(*id);
+    if !Uses::NAMES.iter().any(is_wanted) {
+        return Ok(text.to_owned());
+    }
+    let usual = themes::uses_of_the_theme(&Config::read(text)?);
+    let changes = usual.named().into_iter().filter_map(|(id, usual)| {
+        let own = wanted.get(id)?.as_bool()?;
+        Some((id.to_owned(), (own != usual).then(|| own.into())))
+    });
+    config::changed(text, &changes.collect::<Vec<Change>>())
+}
+
+fn folder_of_pictures() -> Result<PathBuf, String> {
+    let folder = std::env::var_os("XDG_RUNTIME_DIR").ok_or("there is no XDG_RUNTIME_DIR")?;
+    let folder = PathBuf::from(folder).join("zestwm/drawn");
+    std::fs::create_dir_all(&folder).map_err(text)?;
+    Ok(folder)
+}
+
+fn forget_old_pictures(folder: &Path) {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut files: Vec<_> = files
+        .filter_map(|file| Some((file.metadata().ok()?.modified().ok()?, file.path())))
+        .collect();
+    files.sort_unstable();
+    let old = files.len().saturating_sub(MOST_PICTURES);
+    for (_, file) in &files[..old] {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+fn drawn(sender: &Sender<Message>, wish: &Wish) -> Result<Value, String> {
+    let ask = || {
+        let (answer, answers) = mpsc::channel();
+        let message = Message::Draw(Box::new(wish.clone()), answer);
+        sender.send(message).map_err(text)?;
+        answers.recv_timeout(PATIENCE).map_err(text)?
+    };
+    let mut sample = ask()?;
+    for _ in 0..MOST_TRIES {
+        if sample.is_whole {
+            break;
+        }
+        std::thread::sleep(PAUSE);
+        sample = ask()?;
+    }
+    let mut mark = DefaultHasher::new();
+    let size = sample.image.size;
+    (size.w, size.h, &sample.image.pixels).hash(&mut mark);
+    let folder = folder_of_pictures()?;
+    let picture = folder.join(format!("{:016x}.png", mark.finish()));
+    let draft = picture.with_extension(format!("{:?}", std::thread::current().id()));
+    screenshot::write(&sample.image, &draft)?;
+    std::fs::rename(&draft, &picture).map_err(text)?;
+    forget_old_pictures(&folder);
+    let values = wish.base.named().into_iter();
+    let values = values.map(|(id, own)| (id.to_owned(), own.into()));
+    let drawn = Drawn {
+        picture,
+        values: values.collect(),
+        problem: sample.problem,
+    };
+    serde_json::to_value(drawn).map_err(text)
 }
 
 fn is_same(one: &Value, other: &Value) -> bool {
@@ -818,6 +890,36 @@ impl Settings {
     fn load(&self) -> Result<Config, String> {
         let written = config::written(&self.file).map_err(text)?;
         Config::read(&self.displays.tried(&written)?)
+    }
+
+    fn wish(&mut self, draw: Draw) -> Result<Wish, String> {
+        let mut changes = draw.changes;
+        changes.retain(|id, _| OF_THE_LOOK.iter().any(|start| id.starts_with(start)));
+        if let Some(option) = &draw.option {
+            if draw.id != themes::NAME {
+                return Err(format!("{} is not drawn", draw.id));
+            }
+            changes.insert(themes::NAME.into(), option.as_str().into());
+        }
+        let description = self.describe();
+        let wanted = description.settled(changes)?;
+        let own = wanted.iter().map(|(id, value)| {
+            let is_effect = Uses::NAMES.contains(&id.as_str());
+            (id.clone(), written(value).filter(|_| !is_effect))
+        });
+        let before = config::written(&self.file).map_err(text)?;
+        let after = config::changed(&before, &own.collect::<Vec<Change>>())?;
+        let base = Look::of(&Config::read(&after)?).0.uses();
+        let config = Config::read(&with_effects(&after, &wanted)?)?;
+        let mut titles = draw.titles.into_iter();
+        Ok(Wish {
+            config,
+            size: (draw.width, draw.height).into(),
+            scale: draw.scale,
+            is_small: draw.option.is_some(),
+            titles: std::array::from_fn(|_| titles.next().unwrap_or_default()),
+            base,
+        })
     }
 
     fn try_out(&self, changes: Vec<Change>) {
@@ -915,13 +1017,14 @@ impl Provider for Settings {
                 }
             };
             let is_kept = id.starts_with(registered::TABLE);
-            (id.clone(), value.filter(|_| is_kept || !is_usual))
+            let value = value.filter(|_| is_kept || !is_usual);
+            (id.clone(), value.filter(|_| !Uses::NAMES.contains(&&**id)))
         });
         let (risky, mut changes): (Vec<Change>, Vec<Change>) =
             changes.partition(|(id, _)| displays::is_risky(id));
         changes.append(&mut added);
         let before = config::written(&self.file).map_err(text)?;
-        let after = config::changed(&before, &changes)?;
+        let after = with_effects(&config::changed(&before, &changes)?, &wanted)?;
         let trial = [self.displays.trial(), risky.clone()].concat();
         let kept = Config::read(&after)?.displays;
         let tried = Config::read(&config::changed(&after, &trial)?)?.displays;
@@ -940,7 +1043,18 @@ impl Provider for Settings {
         Ok(())
     }
 
+    fn ask(&mut self, question: Value) -> Result<Answer, String> {
+        let draw = Draw::of(&question).ok_or_else(|| format!("{question} is not known"))??;
+        let sender = self.sender.clone().ok_or("nothing is drawn here")?;
+        let wish = Box::new(self.wish(draw)?);
+        Ok(Box::new(move || drawn(&sender, &wish)))
+    }
+
     fn run(&mut self, id: &str) -> Result<(), String> {
+        if let Some(opened) = themes::opened(id) {
+            self.send(Message::Open(opened?));
+            return Ok(());
+        }
         match id {
             displays::KEEP => {
                 let trial = self.displays.trial();
@@ -1004,6 +1118,10 @@ impl State {
                 Event::Msg(Message::Registered) => state.tell_settings(),
                 Event::Msg(Message::Show) => state.spawn(&[SETTINGS, "zestwm"]),
                 Event::Msg(Message::Tell(tell)) => state.tell = Some(tell),
+                Event::Msg(Message::Open(opener)) => state.open(opener),
+                Event::Msg(Message::Draw(wish, answer)) => {
+                    let _ = answer.send(state.draw_sample(*wish));
+                }
                 Event::Closed => {}
             })
             .map_err(text)?;
@@ -1080,6 +1198,85 @@ mod tests {
         let changes = json!({"windows.gap": 12, "windows.active": null, "shortcuts.close": null, "keyboard.layout": ""});
         apply(&mut settings, changes).unwrap();
         assert_eq!(fs::read_to_string(&settings.file).unwrap().trim(), "");
+    }
+
+    #[test]
+    fn switches_show_what_the_theme_does() {
+        let folder = Folder::new("switches");
+        let mut settings = folder.settings();
+        let style = folder.0.join("own.css");
+        fs::create_dir_all(&folder.0).unwrap();
+        fs::write(&style, "window:focus { glow: 0 0 9px red; }").unwrap();
+        let file = |settings: &Settings| fs::read_to_string(&settings.file).unwrap();
+        assert_eq!(value(&mut settings, "glow.enabled"), json!(false));
+        let changes = json!({"theme.style": style, "glow.enabled": false});
+        apply(&mut settings, changes).unwrap();
+        assert!(file(&settings).contains("[glow]\nenabled = false"));
+        assert_eq!(value(&mut settings, "glow.enabled"), json!(false));
+        apply(&mut settings, json!({"glow.enabled": true})).unwrap();
+        assert!(!file(&settings).contains("glow"));
+        assert_eq!(value(&mut settings, "glow.enabled"), json!(true));
+        apply(&mut settings, json!({"shadow.enabled": false})).unwrap();
+        assert_eq!(value(&mut settings, "shadow.enabled"), json!(false));
+        apply(
+            &mut settings,
+            json!({"shadow.enabled": null, "theme.style": null}),
+        )
+        .unwrap();
+        assert_eq!(value(&mut settings, "glow.enabled"), json!(false));
+        assert_eq!(file(&settings).trim(), "");
+        let changes = json!({"glow.enabled": true, "windows.gap": 12});
+        apply(&mut settings, changes).unwrap();
+        assert!(file(&settings).contains("[glow]\nenabled = true"));
+    }
+
+    #[test]
+    fn a_theme_is_tried_without_a_change_of_the_file() {
+        let folder = Folder::new("wish");
+        let mut settings = folder.settings();
+        let draw = |changes: Value, option: Option<&str>| Draw {
+            id: "theme.name".into(),
+            option: option.map(str::to_owned),
+            width: 300.0,
+            height: 200.0,
+            scale: 1.0,
+            changes: serde_json::from_value(changes).unwrap(),
+            titles: vec!["One".into()],
+        };
+        let changes = json!({"glow.enabled": true, "displays.main": 5, "bars.height": 40});
+        let wish = settings.wish(draw(changes, Some("flat"))).unwrap();
+        assert_eq!(wish.config.theme.name, "flat");
+        assert!(wish.config.glow.enabled && wish.is_small);
+        assert!(!wish.base.glow && wish.base.shadows);
+        assert_eq!(Look::of(&wish.config).0.bars.height, 40);
+        assert_eq!(wish.titles[..2], ["One", ""]);
+        assert!(!settings.wish(draw(json!({}), None)).unwrap().is_small);
+        let wrong = json!({"glow.enabled": 5});
+        assert!(settings.wish(draw(wrong, None)).is_err());
+        assert!(settings.wish(draw(json!({}), Some("no-such"))).is_err());
+        assert!(!settings.file.exists());
+    }
+
+    #[test]
+    fn title_bars_are_changed() {
+        let folder = Folder::new("bars");
+        let mut settings = folder.settings();
+        let usual = value(&mut settings, "bars.active");
+        assert!(usual.as_str().unwrap().starts_with('#'));
+        assert_eq!(value(&mut settings, "bars.left"), json!(["icon"]));
+        let changes = json!({"theme.name": "dots", "bars.right": ["tab", "space"], "bars.font": "Inter", "bars.close": "#112233"});
+        apply(&mut settings, changes).unwrap();
+        let written = fs::read_to_string(&settings.file).unwrap();
+        assert!(written.contains("right = \"tab, space\""), "{written}");
+        assert_eq!(value(&mut settings, "bars.right"), json!(["tab", "space"]));
+        assert_eq!(value(&mut settings, "bars.button-size"), json!(14.0));
+        assert_eq!(settings.describe().mistakes(), Vec::<String>::new());
+        let changes =
+            json!({"bars.right": [], "bars.font": null, "bars.close": null, "bars.active": usual});
+        apply(&mut settings, changes).unwrap();
+        let written = fs::read_to_string(&settings.file).unwrap();
+        assert_eq!(written.trim(), "[theme]\nname = \"dots\"");
+        assert!(apply(&mut settings, json!({"theme.colours": 5})).is_err());
     }
 
     #[test]
@@ -1286,6 +1483,8 @@ mod tests {
             "Shortcuts",
             "Windows",
             "Layout",
+            "Themes",
+            "Title bars",
             "Effects",
             "Animations",
             "Keyboard",

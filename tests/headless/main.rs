@@ -1,9 +1,13 @@
 mod capture;
+mod drawing;
+mod dressing;
+mod drops;
 mod modes;
 mod pointers;
 mod previews;
 mod restart;
 mod session;
+mod sheets;
 mod shortcuts;
 mod window;
 mod x11;

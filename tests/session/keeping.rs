@@ -104,7 +104,7 @@ fn tabs_share_one_place() {
     assert_eq!(desk.area(&first), whole);
     assert_eq!(
         app.seen.sizes[one.id],
-        (whole.size.w - 4, whole.size.h - 32)
+        (whole.size.w - 4, whole.size.h - 34)
     );
     assert!(!desk.is_visible(&second) && !desk.is_visible(&third));
     let told = ask(&mut desk, "activewindow").unwrap();

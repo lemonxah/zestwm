@@ -1,9 +1,9 @@
 use crate::aside::HIDDEN;
-use crate::config::colour;
 use crate::control::{close, names};
+use crate::css::Animation;
 use crate::focus::Focus;
 use crate::layouts::{Handle, Way};
-use crate::looks::{Look, Paint};
+use crate::looks::{Look, Pace};
 use crate::monitors::{Monitor, Name};
 use crate::places::Place;
 use crate::rules::Rule;
@@ -59,13 +59,14 @@ pub struct Edges {
     pub y: i32,
 }
 
+#[derive(Clone)]
 pub struct Drag {
     pub window: Window,
     pub button: u32,
     pub start: Point<f64, Logical>,
     pub area: Area,
     pub edges: Option<Edges>,
-    moved: Point<i32, Logical>,
+    pub(crate) moved: Point<i32, Logical>,
     dividers: Vec<(Split, Handle)>,
 }
 
@@ -190,7 +191,7 @@ fn is_same_program(one: &Window, other: &Window) -> bool {
 }
 
 impl Drag {
-    fn carries(&self, pane: &Pane) -> Option<Point<i32, Logical>> {
+    pub(crate) fn carries(&self, pane: &Pane) -> Option<Point<i32, Logical>> {
         let is_carried = self.window == pane.window
             && self.edges.is_none()
             && pane.is_tiled()
@@ -411,48 +412,34 @@ impl Pane {
 }
 
 impl State {
-    pub(crate) fn workarea(&self, monitor: &Monitor) -> Area {
-        let Area { loc, size } = monitor.free_area();
-        let gap = self.config.windows.outer_gap;
-        let shrink = |length: i32| (length - 2 * gap).max(1);
-        Area::new(
-            loc + Point::from((gap, gap)),
-            (shrink(size.w), shrink(size.h)).into(),
-        )
-    }
-
-    fn paint(&self, is_active: bool) -> Paint {
-        let (windows, gradient) = (&self.config.windows, &self.config.gradient);
-        let (wanted, opacity) = if is_active && gradient.enabled {
-            let ring = [&windows.active, &gradient.middle, &gradient.end];
-            (ring, windows.opacity)
-        } else if is_active {
-            ([&windows.active; 3], windows.opacity)
+    fn repaint(&mut self) {
+        if self.restyle() {
+            self.arrange();
         } else {
-            ([&windows.inactive; 3], windows.inactive_opacity)
-        };
-        Paint {
-            ring: wanted.map(|text| colour(text).unwrap_or_default()),
-            glow: f64::from(u8::from(is_active)),
-            opacity: f64::from(opacity) / 100.0,
+            self.follow_places();
         }
     }
 
-    fn repaint(&mut self) {
-        let now = self.now();
+    fn follow_places(&mut self) {
+        let (now, pace) = (self.now(), Pace::of(&self.config.animations));
         let jumps = self.jumps || self.drag.is_some();
-        let paints = [self.paint(false), self.paint(true)];
-        let shown: Vec<bool> = self
+        let known: Vec<(bool, Option<Animation>)> = self
             .panes
             .iter()
-            .map(|pane| self.is_visible(pane))
+            .map(|pane| {
+                let is_opening = pane.is_new() && self.is_visible(pane);
+                let opening = is_opening.then(|| self.opening_for(pane)).flatten();
+                (self.is_visible(pane), opening)
+            })
             .collect();
-        for (pane, is_shown) in self.panes.iter_mut().zip(shown) {
-            let mut paint = paints[usize::from(self.focused.as_ref() == Some(&pane.window))];
-            if let Some(opacity) = pane.rule.opacity {
-                paint.opacity = f64::from(opacity) / 100.0;
-            }
-            pane.follow(now, &self.config.animations, is_shown, jumps, paint);
+        for (pane, (is_shown, opening)) in self.panes.iter_mut().zip(known) {
+            pane.follow(now, pace, is_shown, jumps, opening.as_ref());
+        }
+    }
+
+    pub(crate) fn keep_styles_fresh(&mut self) {
+        if self.restyle() {
+            self.arrange();
         }
     }
 
@@ -600,7 +587,6 @@ impl State {
         );
         let monitor = self.home_of(space);
         let screen = monitor.area;
-        let border = self.config.windows.border;
         let is_over =
             place.is_none() && !wants_fullscreen && self.opens_over_fullscreen(window, space);
         let rule = self.rule_for(window);
@@ -611,7 +597,7 @@ impl State {
         let before = place.filter(|place| place.floats).map(Place::floating);
         let before = before.filter(|area| !area.is_empty());
         let is_stacked = self.way_of(space) == Way::Stacked;
-        let bar = self.bar_of(window, space, &rule, !(floats || is_over));
+        let (border, bar) = self.sizes_for(window, space, &rule, !(floats || is_over));
         let content = match window.underlying_surface() {
             WindowSurface::Wayland(_) => window.geometry().size,
             WindowSurface::X11(surface) => surface.last_configure().size,
@@ -621,7 +607,7 @@ impl State {
         let mut pane = if let Some(area) = before {
             Pane::new(window.clone(), Mode::Floating, area, border, monitor)
         } else if is_stacked && !(floats || is_over) {
-            let bounds = self.workarea(monitor);
+            let bounds = self.workarea(space);
             let size = (size.w.min(bounds.size.w), size.h.min(bounds.size.h)).into();
             let area = self.place_in_stack(size, space, bounds);
             let mut pane = Pane::new(window.clone(), Mode::Tiled, area, border, monitor);
@@ -635,15 +621,15 @@ impl State {
                 .unwrap_or_else(|| centred(size, around, screen));
             Pane::new(window.clone(), Mode::Floating, area, border, monitor)
         } else {
-            let bounds = self.workarea(monitor);
+            let (bounds, gap) = (self.workarea(space), self.gap_in(space));
             let mut tiles = self
                 .space(space)
                 .map_or_else(|| self.tiles_for(space), |space| space.tiles.clone());
             let beside = self.last_tiled_in(space);
-            tiles.insert(window, beside, bounds, self.config.windows.gap);
+            tiles.insert(window, beside, bounds, gap);
             tiles.follow(window);
             let area = tiles
-                .areas(bounds, self.config.windows.gap)
+                .areas(bounds, gap)
                 .into_iter()
                 .find(|(known, _)| known == window)
                 .map_or(bounds, |(_, area)| area);
@@ -687,7 +673,7 @@ impl State {
         let place = self.place_for(window).map(|(_, place)| place);
         let wants_fullscreen = self.opens_fullscreen(window, place.as_ref(), wants_fullscreen);
         let pane = self.plan(window, place.as_ref(), wants_fullscreen);
-        let bounds = self.workarea(self.home_of(pane.space)).size;
+        let bounds = self.workarea(pane.space).size;
         match window.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 let has_size = pane.is_fullscreen
@@ -745,8 +731,7 @@ impl State {
                 .is_some_and(|(_, place)| self.return_to_tree(window, place));
         if is_in_tree && !is_back {
             let beside = self.last_tiled_in(number).cloned();
-            let bounds = self.workarea(self.monitor_of(number));
-            let gap = self.config.windows.gap;
+            let (bounds, gap) = (self.workarea(number), self.gap_in(number));
             if let Some(space) = self.space_mut(number) {
                 space.tiles.insert(window, beside.as_ref(), bounds, gap);
             }
@@ -821,39 +806,28 @@ impl State {
     }
 
     pub fn arrange(&mut self) {
-        let gap = self.config.windows.gap;
+        self.restyle();
         let places: Vec<Room> = self
             .spaces
             .iter()
             .map(|space| {
-                let monitor = self.monitor_of(space.number);
-                let bounds = self.workarea(monitor);
+                let bounds = self.workarea(space.number);
+                let gap = self.gap_in(space.number);
                 Room {
                     space: space.number,
                     is_stacked: space.tiles.way == Way::Stacked,
-                    screen: monitor.area,
+                    screen: self.monitor_of(space.number).area,
                     bounds,
                     tiles: space.tiles.areas(bounds, gap),
                 }
             })
             .collect();
-        let bars: Vec<i32> = self
-            .panes
-            .iter()
-            .map(|pane| {
-                let (window, space) = (&pane.window, pane.space);
-                self.bar_of(window, space, &pane.rule, pane.is_in_tree())
-            })
-            .collect();
         self.place_new_in_stacks();
         let dragged = self.drag.as_ref().map(|drag| drag.window.clone());
-        let border = self.config.windows.border;
-        for (pane, bar) in self.panes.iter_mut().zip(bars) {
+        for pane in &mut self.panes {
             let Some(room) = places.iter().find(|room| room.space == pane.space) else {
                 continue;
             };
-            pane.thickness = border;
-            pane.bar = bar;
             pane.is_stacked = room.is_stacked;
             pane.follow_monitor(room.screen);
             let mut tiles = room.tiles.iter();
@@ -868,10 +842,12 @@ impl State {
             }
             pane.tell(room.bounds.size);
         }
-        self.repaint();
+        self.follow_places();
+        let ground = self.look.ground;
         for monitor in &mut self.monitors {
             let size = monitor.area.size;
             monitor.backdrop.update(size, [0.0, 0.0, 0.0, 1.0]);
+            monitor.ground.update(size, ground);
         }
         self.redraw = true;
         self.is_pointer_stale = true;
@@ -1113,8 +1089,8 @@ impl State {
             return;
         };
         let monitor = self.monitor_of(number);
-        let (screen, bounds) = (monitor.area, self.workarea(monitor));
-        let gap = self.config.windows.gap;
+        let screen = monitor.area;
+        let (bounds, gap) = (self.workarea(number), self.gap_in(number));
         let beside = self
             .recent
             .iter()
@@ -1181,8 +1157,7 @@ impl State {
         let Some(space) = self.spaces.iter().find(|space| space.number == pane.space) else {
             return Vec::new();
         };
-        let bounds = self.workarea(self.monitor_of(pane.space));
-        let gap = self.config.windows.gap;
+        let (bounds, gap) = (self.workarea(pane.space), self.gap_in(pane.space));
         [(Split::SideBySide, edges.x), (Split::Stacked, edges.y)]
             .into_iter()
             .filter_map(|(split, side)| {
@@ -1196,62 +1171,6 @@ impl State {
         self.drag.as_ref()?.carries(pane)
     }
 
-    pub(crate) fn drop_window(&mut self, drag: &Drag) {
-        if self.drop_on_a_bar(drag) {
-            return;
-        }
-        let Some((from, by)) = self
-            .pane(&drag.window)
-            .filter(|pane| pane.is_tiled() && drag.edges.is_none())
-            .map(|pane| (pane.space, drag.carries(pane)))
-        else {
-            return;
-        };
-        let now = self.now();
-        if let Some(by) = by
-            && let Some(pane) = self.pane_mut(&drag.window)
-        {
-            pane.look.land(by, now);
-        }
-        let at = self.pointer_at;
-        let to = self.monitor_at(at).space;
-        if to != from && self.way_of(to) == Way::Stacked {
-            let start = drag.area.loc + drag.moved;
-            self.put_in_space(&drag.window, to);
-            if let Some(pane) = self.pane_mut(&drag.window) {
-                let known = pane.floating.size;
-                let size = if known.is_empty() {
-                    drag.area.size
-                } else {
-                    known
-                };
-                pane.floating = Area::new(start, size);
-                pane.is_large = false;
-            }
-            self.arrange();
-            self.focus(Some(drag.window.clone()));
-            return;
-        }
-        let other = self.window_under(at).cloned();
-        let other = other.filter(|other| self.pane(other).is_some_and(Pane::is_tiled));
-        let bounds = self.workarea(self.monitor_of(to));
-        let gap = self.config.windows.gap;
-        if to != from {
-            self.put_in_space(&drag.window, to);
-        }
-        if let Some(other) = other.filter(|other| *other != drag.window)
-            && let Some(space) = self.space_mut(to)
-        {
-            if to != from {
-                space.tiles.remove(&drag.window);
-            }
-            let at = at.to_i32_round();
-            space.tiles.drop_on(&drag.window, &other, at, bounds, gap);
-        }
-        self.arrange();
-        self.focus(Some(drag.window.clone()));
-    }
-
     pub fn border_under(&self, at: Point<f64, Logical>) -> Option<(Window, Edges)> {
         let monitor = self.monitor_at(at);
         if !self.config.windows.resize_on_border
@@ -1262,7 +1181,7 @@ impl State {
             return None;
         }
         let is_inside = |pane: &Pane| pane.framed().to_f64().contains(at);
-        let reach = (self.config.windows.gap / 2).max(1);
+        let reach = (self.gap_in(monitor.space) / 2).max(1);
         let hit = self.pane_under(at);
         let is_large = |pane: &Pane| pane.fills_the_screen();
         let pane = match hit {
@@ -1363,10 +1282,8 @@ impl State {
         let moved: Point<i32, Logical> = (at - drag.start).to_i32_round();
         drag.moved = moved;
         let mut area = drag.area;
-        let border = self.config.windows.border;
-        let mut panes = self.panes.iter();
-        let bar = panes.find(|pane| pane.window == window);
-        let bar = bar.map_or(0, |pane| pane.bar);
+        let own = self.panes.iter().find(|pane| pane.window == window);
+        let (border, bar) = own.map_or((0, 0), |pane| (pane.thickness, pane.bar));
         if let Some(edges) = drag.edges {
             let (min, max) = size_limits(&window);
             let limit = |length: i32, smallest: i32, min: i32, max: i32, extra: i32| {
@@ -1415,7 +1332,7 @@ impl State {
         if let Some(pane) = self.pane_mut(&window) {
             pane.floating = area;
         }
-        if is_moved {
+        if is_moved && self.can_go_along(&window) {
             self.adopt(&window);
         }
         self.arrange();
@@ -1466,7 +1383,7 @@ impl State {
             .find(|pane| pane.area.to_f64().contains(at) && self.reaches(pane, monitor))
     }
 
-    fn panel_above(&self, monitor: &Monitor, at: Point<f64, Logical>) -> Option<Under> {
+    pub(crate) fn panel_above(&self, monitor: &Monitor, at: Point<f64, Logical>) -> Option<Under> {
         let all = WindowSurfaceType::ALL;
         monitor.panel_under(Layer::Overlay, at, all).or_else(|| {
             self.fullscreen_in(monitor.space)

@@ -10,7 +10,11 @@ uniform sampler2D behind;
 uniform float alpha;
 uniform mat3 place;
 uniform vec4 shape;
-uniform float radius;
+uniform vec4 corners;
+#if defined(INNER)
+uniform vec4 inner;
+uniform vec4 inner_corners;
+#endif
 uniform vec4 behind_area;
 uniform float behind_from;
 uniform float presence;
@@ -22,10 +26,13 @@ varying vec2 v_coords;
 uniform float tint;
 #endif
 
-float outside(vec2 at) {
-    vec2 middle = shape.zw * 0.5;
-    vec2 past = abs(at - shape.xy - middle) - middle + radius;
-    return length(max(past, 0.0)) + min(max(past.x, past.y), 0.0) - radius;
+float outside(vec2 at, vec4 area, vec4 round_by) {
+    vec2 middle = area.zw * 0.5;
+    vec2 from = at - area.xy - middle;
+    vec2 side = from.x < 0.0 ? round_by.xw : round_by.yz;
+    float corner = from.y < 0.0 ? side.x : side.y;
+    vec2 past = abs(from) - middle + corner;
+    return length(max(past, 0.0)) + min(max(past.x, past.y), 0.0) - corner;
 }
 
 vec3 decoded(vec3 code) {
@@ -60,7 +67,11 @@ void main() {
         vec3 below = texture2D(behind, (gl_FragCoord.xy - behind_area.xy) / behind_area.zw).rgb;
         color = vec4(color.rgb + below * max(all - color.a, 0.0), max(all, color.a));
     }
-    color *= clamp(0.5 - outside((place * vec3(gl_FragCoord.xy, 1.0)).xy), 0.0, 1.0);
+    vec2 at = (place * vec3(gl_FragCoord.xy, 1.0)).xy;
+    color *= clamp(0.5 - outside(at, shape, corners), 0.0, 1.0);
+#if defined(INNER)
+    color *= clamp(0.5 - outside(at, inner, inner_corners), 0.0, 1.0);
+#endif
 
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0) {

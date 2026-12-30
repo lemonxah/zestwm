@@ -221,13 +221,12 @@ impl Wobble {
 impl State {
     pub(crate) fn step_wobbles(&mut self) {
         let (now, pointer) = (self.moment, self.pointer_at);
-        let animations = &self.config.animations;
-        let is_on = animations.enabled && animations.wobble;
+        let has_animations = self.config.animations.enabled;
         for at in 0..self.panes.len() {
             let pane = &self.panes[at];
             let mut drags = self.drag.iter().filter(|drag| drag.edges.is_none());
             let is_held = drags.any(|drag| drag.window == pane.window);
-            let is_free = is_on && !pane.is_fullscreen;
+            let is_free = has_animations && pane.look.style.end().wobbles && !pane.is_fullscreen;
             if pane.look.wobble.is_none() && !(is_held && is_free) {
                 continue;
             }

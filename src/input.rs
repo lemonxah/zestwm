@@ -25,7 +25,6 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Point, SERIAL_COUNTER, Serial};
 use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
 use smithay::wayland::seat::WaylandFocus;
-use std::ffi::OsString;
 use std::time::Duration;
 
 enum Wanted {
@@ -37,7 +36,6 @@ enum Wanted {
     Over(String),
 }
 
-const TERMINAL: &str = "zestterm";
 const RIGHT_BUTTON: u32 = 0x111;
 const MIDDLE_BUTTON: u32 = 0x112;
 const WHEEL_STEP: f64 = 15.0;
@@ -273,12 +271,7 @@ impl State {
     pub(crate) fn perform(&mut self, action: Action) {
         match action {
             Action::Terminal => {
-                let terminal = Some(OsString::from(&self.config.terminal))
-                    .filter(|terminal| !terminal.is_empty())
-                    .or_else(|| std::env::var_os("TERMINAL"))
-                    .filter(|terminal| !terminal.is_empty())
-                    .unwrap_or_else(|| OsString::from(TERMINAL));
-                self.spawn(&[terminal]);
+                self.spawn(&[self.terminal()]);
             }
             Action::Close => self.close_focused(),
             Action::Exit => self.signal.stop(),
@@ -594,7 +587,7 @@ impl State {
             return false;
         }
         if button == LEFT_BUTTON
-            && let Some(window) = self.tab_under(at)
+            && let Some((_, window)) = self.mark_under(at)
         {
             self.show(&window);
             self.swallowed_buttons.insert(button);
@@ -608,7 +601,7 @@ impl State {
             return true;
         }
         let has_main = is_main_held(&self.keyboard.modifier_state(), self.nested.is_some());
-        if !has_main && self.press_on_bar(button, [LEFT_BUTTON, MIDDLE_BUTTON], at) {
+        if !has_main && self.press_on_bar(button, [LEFT_BUTTON, MIDDLE_BUTTON, RIGHT_BUTTON], at) {
             self.swallowed_buttons.insert(button);
             return true;
         }

@@ -14,7 +14,11 @@ pub enum Curve {
     Linear,
 }
 
-pub trait Mix: Copy + PartialEq {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Easing(pub [f64; 4]);
+
+pub trait Mix: Clone + PartialEq {
+    #[must_use]
     fn mix(self, to: Self, part: f64) -> Self;
 }
 
@@ -24,7 +28,7 @@ pub struct Moving<T> {
     to: T,
     start: Duration,
     length: Duration,
-    curve: Curve,
+    curve: Easing,
 }
 
 impl Curve {
@@ -56,15 +60,28 @@ impl Curve {
             Self::Linear => [0.0, 0.0, 1.0, 1.0],
         }
     }
+}
+
+impl From<Curve> for Easing {
+    fn from(curve: Curve) -> Self {
+        Self(curve.points())
+    }
+}
+
+impl Easing {
+    pub const LINEAR: Self = Self([0.0, 0.0, 1.0, 1.0]);
 
     pub fn at(self, part: f64) -> f64 {
+        if self == Self::LINEAR {
+            return part.clamp(0.0, 1.0);
+        }
         if part <= 0.0 {
             return 0.0;
         }
         if part >= 1.0 {
             return 1.0;
         }
-        let [x1, y1, x2, y2] = self.points();
+        let Self([x1, y1, x2, y2]) = self;
         let along = |one: f64, two: f64, at: f64| {
             let rest = 1.0 - at;
             3.0 * rest * rest * at * one + 3.0 * rest * at * at * two + at * at * at
@@ -123,15 +140,15 @@ impl Mix for Rectangle<f64, Logical> {
 impl<T: Mix> Moving<T> {
     pub fn still(at: T) -> Self {
         Self {
-            from: at,
+            from: at.clone(),
             to: at,
             start: Duration::ZERO,
             length: Duration::ZERO,
-            curve: Curve::Linear,
+            curve: Easing::LINEAR,
         }
     }
 
-    pub fn between(from: T, to: T, now: Duration, length: Duration, curve: Curve) -> Self {
+    pub fn between(from: T, to: T, now: Duration, length: Duration, curve: Easing) -> Self {
         Self {
             from,
             to,
@@ -141,7 +158,7 @@ impl<T: Mix> Moving<T> {
         }
     }
 
-    pub fn go(&mut self, to: T, now: Duration, length: Duration, curve: Curve) {
+    pub fn go(&mut self, to: T, now: Duration, length: Duration, curve: Easing) {
         if self.to != to {
             *self = Self::between(self.at(now), to, now, length, curve);
         }
@@ -150,14 +167,24 @@ impl<T: Mix> Moving<T> {
     pub fn at(&self, now: Duration) -> T {
         if self.is_moving(now) {
             let part = now.saturating_sub(self.start).as_secs_f64() / self.length.as_secs_f64();
-            self.from.mix(self.to, self.curve.at(part))
+            self.from.clone().mix(self.to.clone(), self.curve.at(part))
         } else {
-            self.to
+            self.to.clone()
         }
     }
 
+    pub fn ends(&self, now: Duration) -> (T, T, f64) {
+        let part = if self.is_moving(now) {
+            let past = now.saturating_sub(self.start).as_secs_f64();
+            self.curve.at(past / self.length.as_secs_f64())
+        } else {
+            1.0
+        };
+        (self.from.clone(), self.to.clone(), part.clamp(0.0, 1.0))
+    }
+
     pub fn end(&self) -> T {
-        self.to
+        self.to.clone()
     }
 
     pub fn is_moving(&self, now: Duration) -> bool {
@@ -174,21 +201,22 @@ mod tests {
     #[test]
     fn curves_start_at_nothing_and_end_at_all() {
         for curve in Curve::ALL {
-            assert_eq!((curve.at(0.0), curve.at(1.0)), (0.0, 1.0));
-            assert!(curve.at(0.999) > 0.98, "{curve:?}");
+            let at = |part: f64| Easing::from(curve).at(part);
+            assert_eq!((at(0.0), at(1.0)), (0.0, 1.0));
+            assert!(at(0.999) > 0.98, "{curve:?}");
         }
-        assert!((Curve::Linear.at(0.3) - 0.3).abs() < 1e-4);
-        assert!(Curve::Smooth.at(0.25) > 0.7);
-        assert!((1..100).any(|at| Curve::Overshoot.at(f64::from(at) / 100.0) > 1.0));
+        assert!((Easing::LINEAR.at(0.3) - 0.3).abs() < 1e-4);
+        assert!(Easing::from(Curve::Smooth).at(0.25) > 0.7);
+        assert!((1..100).any(|at| Easing::from(Curve::Overshoot).at(f64::from(at) / 100.0) > 1.0));
     }
 
     #[test]
     fn a_movement_can_turn_on_the_way() {
         let mut at = Moving::still(0.0);
-        at.go(100.0, 10 * MS, 100 * MS, Curve::Linear);
+        at.go(100.0, 10 * MS, 100 * MS, Easing::LINEAR);
         assert_eq!(at.at(10 * MS), 0.0);
         assert!((at.at(60 * MS) - 50.0).abs() < 0.01);
-        at.go(0.0, 60 * MS, 100 * MS, Curve::Linear);
+        at.go(0.0, 60 * MS, 100 * MS, Easing::LINEAR);
         assert!((at.at(60 * MS) - 50.0).abs() < 0.01);
         assert!((at.at(110 * MS) - 25.0).abs() < 0.01);
         assert!(at.is_moving(159 * MS));
@@ -199,7 +227,7 @@ mod tests {
     #[test]
     fn a_movement_to_the_same_place_changes_nothing() {
         let mut at = Moving::still(5.0);
-        at.go(5.0, MS, 100 * MS, Curve::Smooth);
+        at.go(5.0, MS, 100 * MS, Curve::Smooth.into());
         assert!(!at.is_moving(2 * MS));
     }
 }

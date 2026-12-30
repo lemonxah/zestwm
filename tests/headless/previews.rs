@@ -70,7 +70,7 @@ struct Told {
     is_placed: bool,
 }
 
-struct Dialog {
+pub struct Dialog {
     globals: GlobalList,
     queue: EventQueue<Told>,
     told: Told,
@@ -84,7 +84,7 @@ struct Film {
 }
 
 impl Dialog {
-    fn new(session: &Session) -> Self {
+    pub fn new(session: &Session) -> Self {
         let stream = UnixStream::connect(session.folder.join(&session.display)).unwrap();
         let connection = Connection::from_socket(stream).unwrap();
         let (globals, queue) = registry_queue_init::<Told>(&connection).unwrap();
@@ -114,13 +114,13 @@ impl Dialog {
         (buffer, file)
     }
 
-    fn show_panel(&mut self, size: (u32, u32), colour: [u8; 3]) {
+    pub fn show_panel(&mut self, size: (u32, u32), colour: [u8; 3], layer: Layer) {
         let own = self.queue.handle();
         let compositor: WlCompositor = self.globals.bind(&own, 1..=4, ()).unwrap();
         let shell: ZwlrLayerShellV1 = self.globals.bind(&own, 1..=4, ()).unwrap();
         let surface = compositor.create_surface(&own, ());
         let name = "dialog".to_owned();
-        let panel = shell.get_layer_surface(&surface, None, Layer::Overlay, name, &own, ());
+        let panel = shell.get_layer_surface(&surface, None, layer, name, &own, ());
         panel.set_size(size.0, size.1);
         panel.set_anchor(Anchor::Top);
         surface.commit();
@@ -189,7 +189,7 @@ fn a_preview_is_small_and_does_not_show_the_dialog_that_asks() {
     };
     let mut first = Window::open(&session.folder, &session.display, ORANGE);
     let mut dialog = Dialog::new(&session);
-    dialog.show_panel((600, 300), TEAL);
+    dialog.show_panel((600, 300), TEAL, Layer::Overlay);
     until("the window and the panel", || {
         first.settle();
         dialog.settle();

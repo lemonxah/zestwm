@@ -237,10 +237,20 @@ impl State {
                 .find(|value| value["id"] == id.as_str())
                 .ok_or_else(|| format!("{id} is not known")),
             ("keyword", [id, value]) => self.keyword(id, value).map(|()| Value::Null),
-            ("configerrors", []) => Ok(self.problem.iter().map(String::as_str).collect()),
+            ("stylesheet", []) => Ok(json!(&*self.look.text)),
+            ("elements", rest @ ([] | [_])) => {
+                let window = match rest.first() {
+                    Some(id) => Some(self.window_with(id)?),
+                    None => self.focused().cloned(),
+                };
+                let window = window.ok_or("no window has focus")?;
+                let pane = self.pane(&window).ok_or("this window is gone")?;
+                Ok(json!(self.facts_of(pane).told(&self.look.sheet)))
+            }
+            ("configerrors", []) => Ok(json!(self.problems())),
             ("reload", []) => {
                 self.reload();
-                self.problem.clone().map_or(Ok(Value::Null), Err)
+                self.problem().map_or(Ok(Value::Null), Err)
             }
             ("shutdown", []) => self.shut_down(None).map(|()| Value::Null),
             ("shutdown", [word]) if word == "cancel" => {
@@ -273,7 +283,7 @@ impl State {
         let written = config::changed(&self.written, &[(id.to_owned(), Some(value))])?;
         self.configure(config::Config::read(&written)?)?;
         self.written = written;
-        Ok(())
+        self.look_problem.clone().map_or(Ok(()), Err)
     }
 
     fn follow_mouse(&mut self, follows: bool) -> Result<(), String> {
@@ -289,7 +299,7 @@ impl State {
             config::save(&file, &after).map_err(text)?;
         }
         self.reload();
-        self.problem.clone().map_or(Ok(()), Err)
+        self.problem().map_or(Ok(()), Err)
     }
 
     fn play_from_outside(&mut self, words: &[String]) -> Result<(), String> {
@@ -684,7 +694,7 @@ impl State {
     }
 
     pub(crate) fn tell_reloaded(&mut self) {
-        let event = json!({"event": "reloaded", "problem": self.problem});
+        let event = json!({"event": "reloaded", "problem": self.problem()});
         if let Some(control) = &mut self.control {
             control.tell(&[event]);
         }

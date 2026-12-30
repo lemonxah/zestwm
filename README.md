@@ -70,7 +70,7 @@ Each workspace has one of three modes, and each mode has a shortcut and a comman
 
 - Tiled: Super+N and Super+Shift+N go through the layouts below. Drag the border between two windows to change their sizes
 - Tabbed: a click on a tab, the wheel above the tabs, Super+Tab, Super+Grave and Super+left or right change the window. Super+Shift+left or right moves the tab
-- Stacked: the title bar moves the window, and has buttons to put it aside, to maximise it and to close it. A double click on the bar maximises, as does Super+Shift+F. The places are kept when the workspace changes to another mode and back. Programs that draw their own title bar do not get a second one
+- Stacked: the title bar moves the window, and has buttons to put it aside, to maximise it and to close it. A double click on the bar maximises, as does Super+Shift+F. The look, the buttons and the clicks can be changed, see [Title bars](#title-bars). The places are kept when the workspace changes to another mode and back. Programs that draw their own title bar do not get a second one
 - Floating: dialogs and windows with a fixed size float by themselves
 - Fullscreen: one window at a time. It goes back to its place afterwards. Windows of other programs open behind it, windows of the same program in front of it
 - Tabs in one place: Super+Ctrl+arrow puts the window with focus into one place with the window in that direction, and Super+T with the window before. Super+T takes it out again. The other windows stay tiled. A window that is dropped on the title bar or the tabs of another one joins it as well. A click, the wheel above the tabs, Super+Tab and Super+Grave change the tab. With `tabs = false` in `[bars]` there are small marks above the window instead of the row. Marks need a `gap` or `outer-gap` above the window, otherwise they are drawn over its edge
@@ -202,13 +202,18 @@ The text in the label uses the `monospace` font of fontconfig. Without the progr
 ```toml
 terminal = "zestterm"
 
+[theme]
+name = "glass"
+style = "zestwm/style.css"
+colours = "zestshell/theme.toml"
+
 [windows]
 gap = 12
 outer-gap = 12
 border = 2
 rounding = 10
-active = "#00d9fb"
-inactive = "#3d494c"
+active = "accent"
+inactive = "border"
 opacity = 100
 inactive-opacity = 100
 focus-follows-mouse = true
@@ -217,8 +222,8 @@ over-fullscreen = "steam_app_220"
 
 [gradient]
 enabled = false
-middle = "#a8cbe2"
-end = "#a4caf5"
+middle = "accent 50% accent-second"
+end = "accent-second"
 angle = 45
 
 [shadow]
@@ -233,7 +238,7 @@ enabled = false
 range = 7
 falloff = 3
 opacity = 13
-colour = "#00d9fb"
+colour = "accent"
 
 [blur]
 windows = true
@@ -262,12 +267,6 @@ tiles = "split"
 3 = "stacked"
 
 [bars]
-height = 28
-active = "#12414c"
-inactive = "#0b1c20"
-text = "#e6f1f3"
-inactive-text = "#8fa5aa"
-buttons = "right"
 tabs = true
 
 [x11]
@@ -344,7 +343,7 @@ place = [-20, -20]
 - `curve` is `smooth`, `gentle`, `overshoot` or `linear`. `windows` is `grow`, `fade` or `none`, for windows that open and close. `workspaces` is `slide`, `slide-vertical`, `fade` or `none`
 - `wobble` bends windows while they are dragged with the mouse, until they come to rest
 - `mode` in `[layout]` is the mode of new workspaces, and `tiles` their layout. `[workspaces]` has a mode or a layout for one workspace. They are used when a workspace is opened for the first time, and when they change
-- `[bars]` has the look of title bars and tabs. `buttons` is `left` or `right`. `height` is between 18 and 60
+- `[theme]` and `[bars]` are described in [Themes](#themes), [Colours](#colours) and [Title bars](#title-bars)
 - `plain` has the names of panels without blur and animations
 - `repeated-shortcuts` repeat while the keys are held. `locked-shortcuts` also work while the screen is locked, as do media keys
 - `speed` is between -100 and 100
@@ -355,6 +354,254 @@ place = [-20, -20]
 - `[startup]` has the programs that start with the session, each with a name
 - `[environment]` has variables for the programs that `zestwm` starts and for services of the user
 - `[rules]` has the workspace for new windows of an app. The name is the class in `zwmctl clients`, in upper or lower case. A window that opens on another workspace does not take the focus
+
+### Themes
+
+`name` in `[theme]` is the theme for windows, title bars, tabs and panels. The settings app shows all themes with a picture on the page Appearance.
+
+| Theme | Look |
+| --- | --- |
+| `glass` | Blurred background below the colours of the wallpaper. The settings app calls it Dynamic |
+| `flat` | One opaque colour |
+| `dots` | Glass with coloured round buttons on the left |
+| `wide` | Glass with wide buttons and the title on the left |
+
+An own theme is a stylesheet `NAME.css`, or a folder `NAME` with at least one of these files:
+
+| File | |
+| --- | --- |
+| `style.css` | The stylesheet, see [Stylesheets](#stylesheets) |
+| `theme.toml` | Optional `name` and `about` for the settings app, `based-on` with the name of another theme, and `[bars]` with the keys in [Title bars](#title-bars) |
+| Pictures | SVG or PNG files for the stylesheet or for [title bars](#title-bars) |
+
+```toml
+name = "Ocean"
+about = "Blue title bars"
+based-on = "flat"
+
+[bars]
+height = 28
+```
+
+The folders for themes are `~/.config/zestwm/themes`, `~/.local/share/zestwm/themes`, `/usr/local/share/zestwm/themes` and `/usr/share/zestwm/themes`. If a name is in several of them, the first one is used. Changes of the theme and its pictures are used within a second. If a theme cannot be read, `zwmctl configerrors` shows why, and `glass` is used.
+
+### Stylesheets
+
+A stylesheet in CSS changes the desktop, windows, title bars, tabs and what is around panels. Three are read one after the other. A later one wins over the earlier ones, whatever the selectors are. Within one of them the weight of the selectors counts, as in CSS:
+
+1. The settings in `config.toml` and `theme.toml`, as `zwmctl stylesheet` prints them
+2. `style.css` of the theme, after those of the themes it is based on
+3. The file in `style` of `[theme]`. It is `~/.config/zestwm/style.css`, and is used with every theme
+
+```css
+window {
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px alpha(black, 60%);
+}
+
+window:focus {
+  border-image: linear-gradient(120deg, var(--accent), var(--accent-second)) 1;
+  glow: 0 0 24px alpha(var(--accent), 40%);
+}
+
+titlebar {
+  height: 34px;
+  background: alpha(var(--surface), 80%);
+  buttons: icon / aside maximise close;
+}
+
+button.close:hover {
+  background: var(--danger);
+}
+
+window[app="firefox"] titlebar {
+  background: #30201080;
+}
+
+workspace:tiled {
+  gap: 16px;
+}
+```
+
+What has a mistake is left out, and the rest is used. `zwmctl configerrors` shows the file, the line and the mistake. The settings app shows it on the card of the theme.
+
+`enabled = false` in `[shadow]`, `[glow]` or `[gradient]`, and `windows = false` or `panels = false` in `[blur]`, turn the effect off for every stylesheet. If they are `true` or not there, the stylesheet decides.
+
+#### Elements
+
+`zwmctl elements` prints the elements of the window with focus as they are at the moment.
+
+```
+desktop
+  monitor
+    workspace
+      window
+        titlebar
+          buttons.left    button, icon, spacer
+          tab             icon, title
+          icon, title
+          buttons.right   button, icon, spacer
+        mark
+    panel
+```
+
+| Element | |
+| --- | --- |
+| `desktop` | The colour behind everything. `:root` is the same element |
+| `monitor` | `[name="DP-1"]` |
+| `workspace` | `[number="3"]`, `:tiled`, `:tabbed`, `:stacked` |
+| `window` | `[app="…"]`, `[title="…"]`, `:focus`, `:maximised`, `:fullscreen`, `:floating`, `:tiled`, `:tabbed`, `:stacked`, `:dragged`, `:opening`, `:closing` |
+| `titlebar` | `.tabs` with more than one window |
+| `button` | `.aside`, `.maximise`, `.fullscreen`, `.tab`, `.close`, `:hover`, `:active` |
+| `tab`, `mark` | `[app="…"]`, `[title="…"]`, `:selected`, `:hover` |
+| `icon`, `title` | Icon and title of the program |
+| `panel` | `[name="…"]` such as a bar or a menu, `:opening`, `:closing` |
+
+Selectors work as in CSS: `*`, `>`, `+`, `~`, `,`, `[name^="x"]`, `:not()`, `:is()`, `:where()`, `:has()`, `:first-child`, `:last-child`, `:only-child`, `:nth-child()`, `!important`, and rules within rules with `&`.
+
+#### Properties
+
+| Property | Elements |
+| --- | --- |
+| `color`, `font-family`, `font-size`, `font-weight`, `font-style`, `text-align`, `text-transform`, `text-shadow` | All. The elements inside take them over |
+| `background`, `background-color` | `desktop`, `titlebar` and everything in it, `mark` |
+| `background-image` | `titlebar` and everything in it. `linear-gradient()` or `url()`, several with commas |
+| `background-slice` | As above. Width of the ends of a picture that are not stretched |
+| `border` with its sides, `border-width`, `border-color` | `window` with the same border on all sides, `titlebar` and everything in it |
+| `border-image` | `window`. `linear-gradient()` around the window |
+| `border-radius` | `window`, `titlebar` and everything in it, `mark` |
+| `box-shadow`, `glow` | `window`, `titlebar` and everything in it. At most 6 with commas between them. `glow` is a second list of shadows with a switch of its own |
+| `shadow-falloff`, `glow-falloff` | As above. How fast a shadow ends, 0.1 to 10. One number for each shadow |
+| `backdrop-filter` | `window`, `titlebar`, `panel`. `blur(20px)`, `saturate(150%)`, `noise(2%)` |
+| `opacity` | `window`, `panel`, `titlebar` and everything in it, `mark` |
+| `width`, `height` | `titlebar`, `buttons`, `button`, `spacer`, `icon`, `mark` |
+| `margin` | `titlebar` and everything in it, `mark` |
+| `padding` | `workspace`, `titlebar`, `buttons`, `tab`, `title` |
+| `gap` | `workspace`, `buttons` |
+| `display` | `none` hides a `titlebar`, `button`, `icon`, `title` or `mark` |
+| `buttons` | `titlebar`. The buttons on the left and on the right, such as `icon / aside close`. Also `buttons-left` and `buttons-right` |
+| `content` | `button`, `icon`. `url()` of a picture in place of the sign, or `none` |
+| `sign-size` | `button` |
+| `transition` | `look 200ms` for colours and sizes, `place 300ms` for the movement of windows |
+| `animation` | `window`, `workspace`, `panel` |
+| `wobble` | `window`. `on` or `off` |
+
+Lengths are in `px` or `%`, and `calc()` works with one unit. Colours are those of CSS, also `rgb()`, `hsl()`, `color-mix()` and `contrast-color()`, and the functions of GTK `alpha(red, 50%)`, `shade(red, 0.8)`, `mix(red, blue, 0.5)`, `lighter(red)` and `darker(red)`.
+
+The names in [Colours](#colours) are variables, such as `var(--accent)`. A stylesheet can change them with `:root { --accent: #ff2fb0; }`, for one window too, and add its own. A name that is changed in `:root` also changes the signs on the buttons and the pictures.
+
+#### Animations
+
+`animation` has a name, a time, and optionally a curve, `infinite`, `reverse` or `alternate`. The curves are `ease`, `ease-in`, `ease-out`, `ease-in-out`, `linear`, `smooth`, `gentle`, `overshoot` and `cubic-bezier()`. These names are there:
+
+| Name | For |
+| --- | --- |
+| `grow`, `shrink`, `fade-in`, `fade-out` | `window:opening`, `window:closing`, `panel:opening`, `panel:closing` |
+| `slide`, `slide-vertical`, `fade` | `workspace`, when it changes |
+| `spin` | `window`. Turns the gradient of the border |
+
+`@keyframes` adds others for windows and panels. Its steps can change `opacity`, `transform` with `translate()` and `scale()`, and `border-angle`:
+
+```css
+@keyframes drop {
+  from { opacity: 0; transform: translate(0, -60px) scale(0.9); }
+}
+
+window:opening {
+  animation: drop 400ms overshoot;
+}
+
+window:focus {
+  animation: spin 6s linear infinite;
+}
+```
+
+An animation with `infinite` draws the screen all the time, which uses more power.
+
+`@import "colours.css";` reads another file, `@media (prefers-color-scheme: light)` depends on the colour `background`, and `@define-color name red;` with `@name` works as in GTK.
+
+Not there are `inset` shadows, round and conic gradients, `em` and `rem`, `::before` and `::after`.
+
+### Colours
+
+A colour in `config.toml` and `theme.toml` is `#rrggbb`, a name, or a mix of two: `"accent 40% surface"` is 40 % `accent` and 60 % `surface`. This works in `[windows]`, `[gradient]`, `[shadow]`, `[glow]` and `[bars]`.
+
+The names are `background`, `surface`, `surface-raised`, `text`, `text-muted`, `accent`, `accent-second`, `accent-text`, `border`, `success`, `warning` and `danger`. They are read from the file in `colours` of `[theme]`, which has lines such as `accent = "#00d9fb"`. The path is inside `~/.config`, starts with `~/`, or is a whole path. The usual file is the one that zestshell writes for the wallpaper. Names that are not in the file, and all names if `colours` is empty, have fixed colours. A change of the file is used within a second.
+
+The settings app shows the colour that a name has at the moment. A colour that is chosen there is written as `#rrggbb` and no longer follows the file.
+
+### Title bars
+
+`[bars]` changes the title bars of the theme that is chosen, or in `theme.toml` those of the theme. A stylesheet wins over these keys.
+
+These are the keys, with the values of `glass`:
+
+```toml
+[bars]
+tabs = true
+height = 30
+margin = 6
+title = "centre"
+font = ""
+font-size = 0
+bold = false
+text = "text"
+inactive-text = "text-muted"
+text-shadow = 45
+active = "accent 45% surface"
+active-end = "accent-second 30% surface"
+inactive = "surface"
+inactive-end = "surface"
+gradient = "across"
+opacity = 74
+inactive-opacity = 72
+blur = true
+shine = 22
+line = 0
+line-colour = "accent 50% surface"
+left = "icon"
+right = "aside, maximise, close"
+button-shape = "round"
+button-size = 22
+button-space = 6
+button-plate = "hover"
+button-sign = "always"
+button = "text"
+button-opacity = 20
+inactive-button = ""
+aside = ""
+maximise = ""
+fullscreen = ""
+tab = ""
+close = "danger"
+double-click = "maximise"
+middle-click = "none"
+right-click = "none"
+wheel = "none"
+picture-edge = 0
+```
+
+- `tabs` shows the titles above tiles with tabs
+- `height` is between 18 and 60, and `margin` is the space at the ends of the bar
+- `title` is `left`, `centre`, `right` or `hidden`. An empty `font` is the usual font of the system, and a `font-size` of 0 fits the height
+- `gradient` is `none`, `down` or `across`. It goes from `active` to `active-end`, and from `inactive` to `inactive-end` without focus
+- `opacity`, `text-shadow`, `shine` and `button-opacity` are in percent. `blur` blurs what is behind a bar that is not opaque, with the numbers of `[blur]`. `shine` is light on the upper part of the bar
+- `line` is the thickness of a line below the bar
+- `left` and `right` have the buttons in their order, with commas between them: `icon`, `aside`, `maximise`, `fullscreen`, `tab`, `close` and `space`. `icon` is the icon of the program, and `space` leaves room. The older `buttons = "left"` or `"right"` still works for bars without `left` and `right`
+- `button-shape` is `round`, `rounded`, `square` or `full`, which is as high as the bar
+- `button-plate` is the background of the buttons and `button-sign` the sign on them. Both are `always`, `hover` or `never`
+- `button` is the background of buttons without a colour of their own, with `button-opacity`. `aside`, `maximise`, `fullscreen`, `tab` and `close` are the own colours, which are opaque. `inactive-button` is the background without focus. These can be empty
+- `double-click`, `middle-click` and `right-click` are `none`, `maximise`, `aside`, `fullscreen`, `tab` or `close`. `wheel` is `none` or `maximise`: up maximises, and down goes back. Above several tabs, a middle click closes the tab and the wheel changes it
+
+Pictures are SVG or PNG files beside `theme.toml`:
+
+- `bar` is the whole bar. It takes the place of the colours, the gradient and the shine. `picture-edge` is the width of the parts at both ends that are not stretched, in pixels of the picture
+- `aside`, `maximise`, `restore`, `fullscreen`, `tab` and `close` are buttons. They take the place of the background and the sign. `restore` is for maximised windows
+- `-inactive` after the name is for windows without focus, `-over` for a button below the pointer, and `-down` for a pressed button, such as `close-over.svg`. If one is missing, the picture without the ending is used
+- In an SVG, `class="accent" fill="currentColor"` gives a shape the colour `accent`. This works with all names of colours. Text in an SVG is not drawn
+
+Themes of other desktops are not read. zestwm has no buttons for windows on all workspaces, for windows that stay above or below others, or for rolling a window up.
 
 ### Rules for windows
 

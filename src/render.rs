@@ -1,20 +1,18 @@
-use crate::bars::{Bar, Button, parts};
 use crate::blur::Amount;
 use crate::colour::lights_of;
-use crate::config::{Opening, colour};
+use crate::css::Style;
+use crate::dress::{Dresser, Titled, hole_in, thrown};
 use crate::effects::{
-    Cloth, Effects, Haze, Inner, Light, Piece, Shade, Shaded, Shape, Shaped, Snapshot, Strip,
+    Cloth, Effects, Haze, Inner, Light, Place, Ramp, Shade, Shaded, Shape, Shaped, Snapshot, Strip,
 };
 use crate::extras::wants_blur;
 use crate::hdr::{Glow, Sheet};
 use crate::lens::Image;
-use crate::looks::{Ghost, Origin, Ring, Spot, Stance, grown, growth, is_see_through};
+use crate::looks::{Ghost, Ids, Origin, Spot, Stance, is_see_through, shifted};
 use crate::monitors::Monitor;
 use crate::picker::Drawn;
 use crate::state::State;
-use crate::tabs::marks_above;
 use crate::text;
-use crate::titles::{Sign, Wanted, changes, texture};
 use crate::tree::Area;
 use crate::windows::{Pane, surface_of};
 use smithay::backend::allocator::Fourcc;
@@ -24,7 +22,7 @@ use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::{
     WaylandSurfaceRenderElement, render_elements_from_surface_tree,
 };
-use smithay::backend::renderer::element::utils::CropRenderElement;
+use smithay::backend::renderer::element::utils::{CropRenderElement, RescaleRenderElement};
 use smithay::backend::renderer::element::{Element as Drawable, Id, Kind, RenderElement};
 use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::utils::{CommitCounter, OpaqueRegions};
@@ -46,15 +44,14 @@ const COVER: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const CLOTH_SPARE: i32 = 12;
 const CLEAR: [f32; 4] = [0.0; 4];
 const HAZE_IN_WINDOWS: f32 = 0.06;
-const NOWHERE: f64 = 100_000.0;
+const SQUARE: [f64; 4] = [0.0; 4];
 const HAZE_IN_PANELS: f32 = 0.2;
-const PADDING: f64 = 10.0;
-const RED: [u8; 3] = [196, 43, 28];
 
 smithay::backend::renderer::element::render_elements! {
     pub Element<=GlesRenderer>;
     Surface=Surface,
     Cropped=CropRenderElement<Surface>,
+    Scaled=RescaleRenderElement<Surface>,
     Solid=SolidColorRenderElement,
     Picture=Picture,
     Pointer=Pointer,
@@ -241,7 +238,7 @@ fn in_usual_light(
             to: area.to_f64(),
             shape: Shape {
                 area: area.to_f64(),
-                radius: 0.0,
+                corners: SQUARE,
             },
             haze: None,
             light: Some(light),
@@ -322,50 +319,17 @@ impl Brush {
 struct Frame<'a> {
     place: Spot,
     thickness: f64,
-    ring: Ring,
-    glow: f64,
+    style: &'a Style,
     alpha: f64,
     part: f64,
+    turn: f64,
     is_solid: bool,
-    ids: [&'a Id; 3],
-}
-
-struct Painter<'a> {
-    renderer: &'a mut GlesRenderer,
-    pieces: Vec<Piece>,
-}
-
-impl Painter<'_> {
-    fn put(&mut self, wanted: Wanted, area: Rectangle<i32, Physical>, alpha: f64) {
-        if alpha > 0.0
-            && !area.is_empty()
-            && let Some(texture) = texture(self.renderer, wanted)
-        {
-            self.pieces.push(Piece {
-                texture,
-                area,
-                alpha: short(alpha),
-            });
-        }
-    }
-
-    fn size_of(&mut self, wanted: &Wanted) -> Option<Size<i32, Buffer>> {
-        texture(self.renderer, wanted.clone()).map(|texture| texture.size())
-    }
-}
-
-struct Titled<'a> {
-    bar: &'a Bar,
-    id: &'a Id,
-    shape: Shape,
-    glow: f64,
-    haze: Option<Haze>,
-    alpha: f64,
+    ids: &'a Ids,
 }
 
 struct Framed {
     hole: Rectangle<i32, Physical>,
-    radius: f64,
+    corners: [f64; 4],
     border: Option<Element>,
     shadows: Vec<Element>,
 }
@@ -404,21 +368,6 @@ fn split_at_bar(
 #[allow(clippy::cast_possible_truncation)]
 fn rounded(length: f64) -> i32 {
     length.round() as i32
-}
-
-fn flat(place: Spot) -> Rectangle<i32, Physical> {
-    let end = place.loc + place.size.to_point();
-    Rectangle::from_extremities(
-        (rounded(place.loc.x), rounded(place.loc.y)),
-        (rounded(end.x), rounded(end.y)),
-    )
-}
-
-fn dyed(text: &str) -> [u8; 3] {
-    let [red, green, blue, _] = colour(text).unwrap_or(COVER);
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let part = |part: f32| (part * 255.0).round() as u8;
-    [part(red), part(green), part(blue)]
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -587,84 +536,64 @@ impl State {
         elements
     }
 
-    fn haze(&self, brush: &Brush, from: f32, alpha: f64) -> Option<Haze> {
+    fn haze(brush: &Brush, amount: Amount, from: f32, alpha: f64) -> Option<Haze> {
         let effects = brush.effects.as_ref()?;
         effects.can_blur().then(|| Haze {
-            amount: Amount::of(&self.config.blur),
+            amount,
             from,
             presence: short(alpha),
         })
     }
 
-    fn frame(&self, brush: &Brush, frame: Frame<'_>) -> Framed {
-        let (view, scale) = (brush.view, brush.view.scale);
+    fn frame(brush: &Brush, frame: &Frame<'_>) -> Framed {
+        let (view, scale, style) = (brush.view, brush.view.scale, frame.style);
         let border = frame.thickness * frame.part;
         let area = view.spot(frame.place).to_f64();
         let hole = view.spot(shrunk(frame.place, border));
-        let radius = f64::from(self.config.windows.rounding) * scale * frame.part;
-        let outer = if radius > 0.0 {
-            radius + border * scale
-        } else {
-            0.0
-        };
+        let corners = style.corners_in(area.size.w, area.size.h, scale);
         let shape = Shape {
             area,
-            radius: outer,
+            corners: corners.map(|corner| corner * frame.part),
         };
-        let shade = |id: &Id, shade: Shade, ring: Ring, alpha: f64| {
+        let inner = shape
+            .corners
+            .map(|corner| (corner - border * scale).max(0.0));
+        let element = |id: &Id, shade: Shade, alpha: f64| {
             let effects = brush.effects.clone()?;
             Some(Element::from(Shaded {
                 effects,
                 id: id.clone(),
                 shade,
                 shape,
-                ring,
                 alpha: short(alpha),
             }))
         };
         let below = f64::from(u8::from(frame.is_solid && frame.alpha >= 1.0));
-        let ring = Shade::Border {
-            hole: Rectangle::new(
-                hole.loc.to_f64() + Point::from((below, below)),
-                hole.size.to_f64() - Size::from((2.0 * below, 2.0 * below)),
-            ),
-            inner: (radius - below).max(0.0),
-            angle: f64::from(self.config.gradient.angle).to_radians(),
+        let whole = Shape {
+            area: hole.to_f64(),
+            corners: inner,
         };
-        let (shadow, glow) = (&self.config.shadow, &self.config.glow);
-        let around = |id: &Id, text: &str, opacity: i32, size: [i32; 2], alpha: f64| {
-            let mut shown = colour(text).unwrap_or(COVER);
-            shown[3] = short(f64::from(opacity) / 100.0);
-            let cast = Shade::Shadow {
-                range: f64::from(size[0]) * scale,
-                power: size[1].into(),
-            };
-            (alpha > 0.0)
-                .then(|| shade(id, cast, [shown; 3], alpha))
-                .flatten()
+        let own = hole_in(whole, [below; 4]);
+        let ramp = match &style.ring {
+            Some(ring) => Ramp::of(ring, area, scale, frame.turn),
+            None => Ramp::flat(style.border[0].colour),
         };
         let alpha = frame.alpha * frame.part;
-        let halo = glow.enabled.then(|| {
-            let size = [glow.range, glow.falloff];
-            around(
-                frame.ids[2],
-                &glow.colour,
-                glow.opacity,
-                size,
-                alpha * frame.glow,
-            )
+        let casts = style.casts().zip(&frame.ids.shadows);
+        let shadows = casts.filter_map(|((cast, falloff), id)| {
+            let is_seen = alpha > 0.0 && cast.colour[3] > 0;
+            let range = cast.range * scale;
+            let shade = Shade::shadow(thrown(shape, &cast, scale), range, falloff, cast.colour);
+            is_seen.then(|| element(id, shade, alpha)).flatten()
         });
-        let cast = shadow.enabled.then(|| {
-            let size = [shadow.range, shadow.falloff];
-            around(frame.ids[1], &shadow.colour, shadow.opacity, size, alpha)
-        });
+        let shadows = shadows.collect();
         Framed {
             hole,
-            radius,
-            border: (border > 0.0)
-                .then(|| shade(frame.ids[0], ring, frame.ring, frame.alpha))
+            corners: inner,
+            border: (border > 0.0 && !ramp.is_clear())
+                .then(|| element(&frame.ids.border, Shade::Ring(own, ramp), frame.alpha))
                 .flatten(),
-            shadows: halo.into_iter().chain(cast).flatten().collect(),
+            shadows,
         }
     }
 
@@ -675,10 +604,13 @@ impl State {
         surface: &WlSurface,
         alpha: f64,
     ) -> Option<Haze> {
-        let wanted = pane.rule.blur.or_else(|| wants_blur(surface));
-        let is_blurred = !pane.is_fullscreen && wanted.unwrap_or(self.config.blur.windows);
+        let style = pane.look.style.end();
+        let own = style.is_blur_firm.then_some(style.blur.is_some());
+        let wanted = pane.rule.blur.or(own).or_else(|| wants_blur(surface));
+        let is_blurred = !pane.is_fullscreen && wanted.unwrap_or(style.blur.is_some());
+        let amount = style.blur.unwrap_or_else(|| Amount::of(&self.config.blur));
         is_blurred
-            .then(|| self.haze(brush, HAZE_IN_WINDOWS, alpha))
+            .then(|| Self::haze(brush, amount, HAZE_IN_WINDOWS, alpha))
             .flatten()
     }
 
@@ -695,7 +627,10 @@ impl State {
         let (view, scale) = (brush.view, brush.view.scale);
         let mut place = pane.look.place.at(self.moment);
         place.loc += stance.offset;
-        let spare = CLOTH_SPARE + self.config.shadow.range.max(self.config.glow.range);
+        let style = pane.look.style.at(self.moment);
+        let shift = pane.look.shift(self.moment);
+        place = shifted(place, &shift);
+        let spare = CLOTH_SPARE + rounded(style.reach().ceil());
         let start = place.loc.to_i32_floor::<i32>() - Point::from((spare, spare));
         let end = place.loc + place.size.to_point();
         let end = end.to_i32_ceil::<i32>() + Point::from((spare, spare));
@@ -719,8 +654,8 @@ impl State {
         } else {
             Fourcc::Abgr8888
         };
-        let is_solid = pane.look.opacity.at(self.moment) >= 1.0 && !is_see_through(&surface);
-        let alpha = pane.look.opening.at(self.moment).clamp(0.0, 1.0) * stance.alpha;
+        let is_solid = style.opacity >= 1.0 && !is_see_through(&surface);
+        let alpha = shift.opacity * stance.alpha;
         let haze = self.haze_below(brush, pane, &surface, alpha);
         let drawn = wobble.drawn.get() + 1;
         wobble.drawn.set(drawn);
@@ -745,7 +680,10 @@ impl State {
                 haze,
             }))
         };
-        let window = painted(0, &window, haze.filter(|_| !is_solid))?;
+        let bar = pane.look.dress.bar().filter(|_| is_solid && pane.bar > 0);
+        let glass = bar.and_then(|bar| bar.blur);
+        let glass = glass.and_then(|amount| Self::haze(brush, amount, HAZE_IN_WINDOWS, alpha));
+        let window = painted(0, &window, haze.filter(|_| !is_solid).or(glass))?;
         let has_shadows = !shadows.is_empty();
         let shadows = has_shadows.then(|| painted(1, &shadows, None)).flatten();
         Some((vec![window], shadows.into_iter().collect()))
@@ -763,27 +701,26 @@ impl State {
         };
         let (view, scale, now) = (brush.view, brush.view.scale, self.moment);
         let look = &pane.look;
-        let opening = look.opening.at(now);
+        let (style, shift) = (look.style.at(now), look.shift(now));
         let part = look.frame.at(now).clamp(0.0, 1.0);
-        let mut place = look.place.at(now);
-        if self.config.animations.windows == Opening::Grow {
-            place = grown(place, growth(opening));
-        }
+        let mut place = shifted(look.place.at(now), &shift);
         place.loc += stance.offset;
-        let alpha = opening.clamp(0.0, 1.0) * stance.alpha;
-        let own = 1.0 + (look.opacity.at(now) - 1.0) * part;
+        let alpha = shift.opacity * stance.alpha;
+        let own = 1.0 + (style.opacity - 1.0) * part;
         let is_solid = own >= 1.0 && !is_see_through(&surface);
-        let framed = self.frame(
+        let bar = look.dress.bar().filter(|_| pane.bar > 0);
+        let has_glass = bar.as_ref().is_some_and(|bar| bar.blur.is_some());
+        let framed = Self::frame(
             brush,
-            Frame {
+            &Frame {
                 place,
                 thickness: pane.thickness.into(),
-                ring: look.ring.at(now),
-                glow: look.glow.at(now),
+                style: &style,
                 alpha,
                 part,
-                is_solid,
-                ids: [&look.border, &look.shadow, &look.halo],
+                turn: shift.turn,
+                is_solid: is_solid && !has_glass,
+                ids: &look.ids,
             },
         );
         let is_still = !look.changes_shape(now) && stance.is_still();
@@ -795,8 +732,7 @@ impl State {
             (Area::new(wanted.loc, drawn), origin)
         };
         let is_covering = pane.is_fullscreen && is_still;
-        let bar = self.look_of_bar(pane);
-        let height = bar.as_ref().map_or(0.0, |bar| bar.height * part);
+        let height = f64::from(pane.bar) * part;
         let kind = if is_covering {
             Kind::ScanoutCandidate
         } else {
@@ -818,21 +754,20 @@ impl State {
             .filter(|_| !is_solid && !brush.is_on_cloth);
         let shape = Shape {
             area: whole.to_f64(),
-            radius: framed.radius,
+            corners: framed.corners,
         };
         let root = Id::from_wayland_resource(&surface);
         let is_kept = brush.glow.is_some() && pane.is_fullscreen;
         let lights = lights_of(&surface, brush.glow, is_kept);
         let at = view.at(origin);
         let drawn = draw_tree(renderer, &surface, at, scale, short(own * alpha), kind);
-        let mut elements: Vec<Element> = drawn
+        let surfaces = drawn
             .into_iter()
             .filter_map(|element| Inner::from_element(element, scale, edge))
             .map(|inner| {
                 let haze = haze.filter(|_| *inner.id() == root);
                 let light = light_for(&lights, inner.id());
-                let is_plain =
-                    shape.radius <= 0.0 && haze.is_none() && light.is_none() && edge == to;
+                let is_plain = !shape.is_round() && haze.is_none() && light.is_none() && edge == to;
                 match &brush.effects {
                     Some(effects) if !is_plain => Element::from(Shaped {
                         effects: effects.clone(),
@@ -845,22 +780,28 @@ impl State {
                     }),
                     _ => inner.into(),
                 }
-            })
-            .collect();
-        let titled = bar.as_ref().map(|bar| Titled {
-            bar,
-            id: &look.bar,
-            shape,
-            glow: look.glow.at(now),
-            haze,
-            alpha: own * alpha,
-        });
+            });
         let above = split_at_bar(whole, whole.size.h - to.size.h).0;
-        elements.extend(titled.and_then(|titled| self.draw_bar(renderer, brush, above, titled)));
+        let titled = Titled {
+            dress: &look.dress,
+            id: &look.ids.bar,
+            shape,
+            alpha: own * alpha,
+            presence: Self::presence(brush, alpha),
+        };
+        let mut elements = self.draw_marks(brush, pane, place, alpha * part);
+        if bar.is_some() {
+            elements.extend(self.draw_bar(renderer, brush, above, &titled));
+        }
+        elements.extend(surfaces);
         elements.extend(framed.border);
-        let marks = self.draw_marks(brush, pane, place, alpha * part);
-        elements.splice(0..0, marks);
         (elements, framed.shadows)
+    }
+
+    fn presence(brush: &Brush, alpha: f64) -> Option<f64> {
+        let effects = brush.effects.as_ref();
+        let is_below_all = brush.is_on_cloth && effects.is_some_and(|own| own.can_blur());
+        (!is_below_all).then_some(alpha)
     }
 
     fn draw_bar(
@@ -868,119 +809,35 @@ impl State {
         renderer: &mut GlesRenderer,
         brush: &Brush,
         area: Rectangle<i32, Physical>,
-        titled: Titled<'_>,
+        titled: &Titled<'_>,
     ) -> Option<Element> {
         let effects = brush.effects.clone().filter(|_| !area.is_empty())?;
-        let (own, bar, scale) = (&self.config.bars, titled.bar, brush.view.scale);
-        let glow = titled.glow.clamp(0.0, 1.0);
-        let whole = Spot::new(
-            (f64::from(area.loc.x), f64::from(area.loc.y)).into(),
-            (f64::from(area.size.w), f64::from(area.size.h)).into(),
-        );
-        let (rows, buttons) = parts(whole, bar.rows.len(), bar.has_buttons, bar.side);
-        let [active, inactive] = [&own.active, &own.inactive].map(|text| dyed(text));
-        let [text, quiet] = [&own.text, &own.inactive_text].map(|text| dyed(text));
-        let has_rows = bar.rows.len() > 1;
-        let mut painter = Painter {
-            renderer,
-            pieces: Vec::new(),
+        let dresser = Dresser {
+            palette: &self.look.palette,
+            stamp: self.look.seen(),
+            scale: brush.view.scale,
+            now: self.moment,
         };
-        painter.put(Wanted::Fill(inactive), area, 1.0);
-        if !has_rows {
-            painter.put(Wanted::Fill(active), area, glow);
-        }
-        let line = scale.round().max(1.0);
-        let fonts = changes();
-        for (at, (row, place)) in bar.rows.iter().zip(rows).enumerate() {
-            let place = flat(place);
-            if has_rows && row.is_shown {
-                painter.put(Wanted::Fill(active), place, 0.4 + 0.6 * glow);
-            }
-            let is_beside_shown = row.is_shown
-                || at
-                    .checked_sub(1)
-                    .is_some_and(|before| bar.rows[before].is_shown);
-            if at > 0 && !is_beside_shown {
-                let inset = place.size.h / 4;
-                let area = Rectangle::new(
-                    place.loc + Point::from((0, inset)),
-                    (rounded(line), place.size.h - 2 * inset).into(),
-                );
-                painter.put(Wanted::Fill(quiet), area, 0.35);
-            }
-            let bright = if row.is_shown { glow } else { 0.0 };
-            for (colour, alpha) in [(quiet, 1.0 - bright), (text, bright)] {
-                let title = Wanted::Title {
-                    text: row.title.clone(),
-                    colour,
-                    height: place.size.h,
-                    width: place.size.w - rounded(PADDING * scale) * 2,
-                    fonts,
-                };
-                let Some(size) = painter.size_of(&title) else {
-                    continue;
-                };
-                let start = place.loc + Point::from(((place.size.w - size.w) / 2, 0));
-                painter.put(title, Rectangle::new(start, (size.w, size.h).into()), alpha);
-            }
-        }
-        for (button, place) in buttons {
-            let place = flat(place);
-            let is_over = bar.over == Some(button);
-            let is_close = button == Button::Close;
-            if is_over {
-                let (plate, alpha) = if is_close { (RED, 1.0) } else { (text, 0.18) };
-                painter.put(Wanted::Sign(Sign::Plate, plate, place.size.h), place, alpha);
-            }
-            let sign = Sign::of(button, bar.is_large);
-            let bright = if is_over { 1.0 } else { glow };
-            for (colour, alpha) in [(quiet, 1.0 - bright), (text, bright)] {
-                painter.put(Wanted::Sign(sign, colour, place.size.h), place, alpha);
-            }
-        }
-        Some(Element::from(Strip {
-            effects,
-            id: titled.id.clone(),
-            pieces: painter.pieces,
-            area,
-            shape: titled.shape,
-            haze: titled.haze,
-            alpha: short(titled.alpha),
-        }))
+        let strip = dresser.dress(renderer, effects, area, titled)?;
+        Some(Element::from(strip))
     }
 
     fn draw_marks(&self, brush: &Brush, pane: &Pane, place: Spot, alpha: f64) -> Vec<Element> {
-        let tabs = self.tabs_of(pane);
-        let has_marks = tabs.len() > 1 && pane.bar == 0;
-        let Some(effects) = brush.effects.as_ref().filter(|_| has_marks) else {
+        let Some(effects) = brush.effects.as_ref() else {
             return Vec::new();
         };
-        let (windows, scale) = (&self.config.windows, brush.view.scale);
-        let highest = f64::from(self.monitor_of(pane.space).area.loc.y);
-        let marks = marks_above(place, tabs.len(), highest);
-        let drawn = tabs.iter().zip(marks).map(|(tab, mark)| {
-            let is_own = tab.window == pane.window;
-            let shown = if is_own {
-                &windows.active
-            } else {
-                &windows.inactive
-            };
+        let marks = self.marks_of(pane, place).into_iter();
+        let drawn = marks.map(|(tab, mark, style)| {
             let area = brush.view.spot(mark).to_f64();
-            let far = Rectangle::new((-NOWHERE, -NOWHERE).into(), (1.0, 1.0).into());
             Element::from(Shaded {
                 effects: effects.clone(),
                 id: tab.mark.clone(),
-                shade: Shade::Border {
-                    hole: far,
-                    inner: 0.0,
-                    angle: 0.0,
-                },
+                shade: Shade::Slope(Ramp::flat(style.ground)),
                 shape: Shape {
                     area,
-                    radius: mark.size.h * scale / 2.0,
+                    corners: style.corners_in(area.size.w, area.size.h, brush.view.scale),
                 },
-                ring: [colour(shown).unwrap_or(COVER); 3],
-                alpha: short(alpha),
+                alpha: short(alpha * style.opacity),
             })
         });
         drawn.collect()
@@ -996,75 +853,78 @@ impl State {
         let Some(effects) = brush.effects.clone() else {
             return (Vec::new(), Vec::new());
         };
-        let left = ghost.fading.at(self.moment);
-        let mut place = ghost.place;
-        let (thickness, ring, glow, part) = match ghost.origin {
-            Origin::Window {
-                thickness,
-                ring,
-                glow,
-                frame,
-                grows,
-                ..
-            } => {
-                if grows {
-                    place = grown(place, growth(left));
-                }
-                (thickness, ring, glow, frame)
-            }
-            Origin::Panel(_) => (0.0, [CLEAR; 3], 0.0, 0.0),
-        };
+        let shift = ghost.closing.shift(self.moment).and(ghost.before);
+        let mut place = shifted(ghost.place, &shift);
         place.loc += stance.offset;
-        let alpha = left.clamp(0.0, 1.0) * stance.alpha;
-        let is_panel = matches!(ghost.origin, Origin::Panel(_));
-        let framed = self.frame(
+        let alpha = shift.opacity * stance.alpha;
+        let snapshot =
+            |area: Rectangle<i32, Physical>, shape: Shape, haze: Option<Haze>, own: f64| {
+                Element::from(Snapshot {
+                    effects: effects.clone(),
+                    id: ghost.id.clone(),
+                    texture: ghost.texture.clone(),
+                    area,
+                    shape,
+                    haze,
+                    alpha: short(own),
+                })
+            };
+        let left = match &ghost.origin {
+            Origin::Window(left) => left,
+            Origin::Panel(_, style) => {
+                let area = brush.view.spot(place);
+                let haze = style
+                    .blur
+                    .and_then(|amount| Self::haze(brush, amount, HAZE_IN_PANELS, alpha));
+                let shape = Shape {
+                    area: area.to_f64(),
+                    corners: SQUARE,
+                };
+                let drawn = snapshot(area, shape, haze, alpha * style.opacity);
+                return (vec![drawn], Vec::new());
+            }
+        };
+        let (style, part) = (left.style.at(self.moment), left.frame);
+        let framed = Self::frame(
             brush,
-            Frame {
+            &Frame {
                 place,
-                thickness,
-                ring,
-                glow,
+                thickness: left.thickness,
+                style: &style,
                 alpha,
                 part,
+                turn: shift.turn,
                 is_solid: false,
-                ids: [&ghost.border, &ghost.shadow, &ghost.halo],
+                ids: &left.ids,
             },
         );
-        let (is_blurred, from) = if is_panel {
-            (self.config.blur.panels, HAZE_IN_PANELS)
-        } else {
-            (self.config.blur.windows && part > 0.0, HAZE_IN_WINDOWS)
-        };
-        let is_clear = ghost.is_see_through || ghost.opacity < 1.0;
+        let own = 1.0 + (style.opacity - 1.0) * part;
+        let is_clear = ghost.is_see_through || own < 1.0;
         let shape = Shape {
             area: framed.hole.to_f64(),
-            radius: framed.radius,
+            corners: framed.corners,
         };
-        let haze = (is_blurred && is_clear)
-            .then(|| self.haze(brush, from, alpha))
-            .flatten();
-        let bar = ghost.bar.as_ref().filter(|_| part > 0.0);
-        let height = bar.map_or(0.0, |bar| bar.height * part * brush.view.scale);
+        let haze = style
+            .blur
+            .filter(|_| is_clear && part > 0.0)
+            .and_then(|amount| Self::haze(brush, amount, HAZE_IN_WINDOWS, alpha));
+        let has_bar = part > 0.0 && left.bar > 0.0;
+        let height = if has_bar {
+            left.bar * part * brush.view.scale
+        } else {
+            0.0
+        };
         let (above, below) = split_at_bar(framed.hole, rounded(height));
-        let snapshot = Snapshot {
-            effects,
-            id: ghost.id.clone(),
-            texture: ghost.texture.clone(),
-            area: below,
+        let titled = Titled {
+            dress: &left.dress,
+            id: &left.ids.bar,
             shape,
-            haze,
-            alpha: short(ghost.opacity * alpha),
+            alpha: own * alpha,
+            presence: Self::presence(brush, alpha),
         };
-        let mut elements = vec![snapshot.into()];
-        let titled = bar.map(|bar| Titled {
-            bar,
-            id: &ghost.title,
-            shape,
-            glow,
-            haze,
-            alpha: ghost.opacity * alpha,
-        });
-        elements.extend(titled.and_then(|titled| self.draw_bar(renderer, brush, above, titled)));
+        let bar = has_bar.then(|| self.draw_bar(renderer, brush, above, &titled));
+        let mut elements: Vec<Element> = bar.flatten().into_iter().collect();
+        elements.push(snapshot(below, shape, haze, own * alpha));
         elements.extend(framed.border);
         (elements, framed.shadows)
     }
@@ -1073,43 +933,58 @@ impl State {
         &self,
         renderer: &mut GlesRenderer,
         brush: &Brush,
+        monitor: &Monitor,
         panel: &LayerSurface,
         loc: Point<i32, Logical>,
     ) -> Vec<Element> {
         let (surface, scale) = (panel.wl_surface(), brush.view.scale);
-        let alpha = self.opening_of(panel);
-        let is_blurred = wants_blur(surface).unwrap_or(self.config.blur.panels)
+        let shift = self.shift_of(panel);
+        let style = self.panel_style(&monitor.name, panel, None);
+        let alpha = shift.opacity;
+        let own = style.is_blur_firm.then_some(style.blur.is_some());
+        let is_blurred = own
+            .or_else(|| wants_blur(surface))
+            .unwrap_or(style.blur.is_some())
             && matches!(panel.layer(), Layer::Top | Layer::Overlay)
             && !self.config.panels.is_plain(panel.namespace())
             && is_see_through(surface);
+        let amount = style.blur.unwrap_or_else(|| Amount::of(&self.config.blur));
         let haze = is_blurred
-            .then(|| self.haze(brush, HAZE_IN_PANELS, alpha))
+            .then(|| Self::haze(brush, amount, HAZE_IN_PANELS, alpha))
             .flatten();
         let root = Id::from_wayland_resource(surface);
-        let kind = Kind::Unspecified;
-        let drawn = draw_tree(renderer, surface, loc.to_f64(), scale, short(alpha), kind);
-        let whole = |element: &Surface| element.geometry(scale.into());
+        let (kind, shown) = (Kind::Unspecified, short(alpha * style.opacity));
+        let drawn = draw_tree(renderer, surface, loc.to_f64(), scale, shown, kind);
+        let place = Spot::new(loc.to_f64(), panel.cached_state().size.to_f64());
+        let physical = |place: Spot| -> Place { place.to_physical(scale) };
+        let (from, to) = (physical(place), physical(shifted(place, &shift)));
+        let is_moved = !shift.is_in_place() && !place.is_empty();
         drawn
             .into_iter()
             .filter_map(|element| {
-                let area = whole(&element);
-                match (&brush.effects, haze) {
-                    (Some(effects), Some(haze)) if *element.id() == root => {
-                        Some(Element::from(Shaped {
-                            effects: effects.clone(),
-                            inner: Inner::from_element(element, scale, area)?,
-                            from: area.to_f64(),
-                            to: area.to_f64(),
-                            shape: Shape {
-                                area: area.to_f64(),
-                                radius: 0.0,
-                            },
-                            haze: Some(haze),
-                            light: None,
-                        }))
-                    }
-                    _ => Some(element.into()),
-                }
+                let area = element.geometry(scale.into());
+                let haze = haze.filter(|_| *element.id() == root);
+                let effects = brush.effects.as_ref();
+                let Some(effects) = effects.filter(|_| is_moved || haze.is_some()) else {
+                    return Some(element.into());
+                };
+                let (from, to) = if is_moved {
+                    (from, to)
+                } else {
+                    (area.to_f64(), area.to_f64())
+                };
+                Some(Element::from(Shaped {
+                    effects: effects.clone(),
+                    inner: Inner::from_element(element, scale, area)?,
+                    from,
+                    to,
+                    shape: Shape {
+                        area: to,
+                        corners: SQUARE,
+                    },
+                    haze,
+                    light: None,
+                }))
             })
             .collect()
     }
@@ -1126,7 +1001,7 @@ impl State {
         if viewer == Viewer::Screen {
             let is_here = |ghost: &&Ghost| {
                 ghost.on == monitor.name
-                    && matches!(ghost.origin, Origin::Panel(known) if known == layer)
+                    && matches!(&ghost.origin, Origin::Panel(known, _) if *known == layer)
             };
             for ghost in self.ghosts.iter().filter(is_here) {
                 let stance = Stance::still(monitor.space);
@@ -1147,7 +1022,48 @@ impl State {
                 origin,
                 brush.view,
             ));
-            elements.extend(self.draw_panel(renderer, brush, &panel, loc));
+            elements.extend(self.draw_panel(renderer, brush, monitor, &panel, loc));
+        }
+        elements
+    }
+
+    pub(crate) fn draw_samples(
+        &self,
+        renderer: &mut GlesRenderer,
+        monitor: &Monitor,
+        samples: &[Ghost],
+        size: Size<f64, Logical>,
+        scale: f64,
+    ) -> Vec<Element> {
+        let brush = Brush {
+            view: View {
+                loc: Point::default(),
+                scale,
+            },
+            effects: Effects::of(renderer),
+            glow: None,
+            is_on_cloth: false,
+        };
+        let stance = Stance::still(monitor.space);
+        let mut elements = Vec::new();
+        for sample in samples {
+            let (own, shadows) = self.draw_ghost(renderer, &brush, sample, stance);
+            elements.extend(own);
+            elements.extend(shadows);
+        }
+        let whole = monitor.area.size.to_f64();
+        let cover = (size.w / whole.w).max(size.h / whole.h);
+        let spare = Point::from((
+            (size.w / cover - whole.w) / 2.0,
+            (size.h / cover - whole.h) / 2.0,
+        ));
+        for (panel, loc) in monitor.panels_on(Layer::Background) {
+            let at = loc.to_f64() + spare;
+            let kind = Kind::Unspecified;
+            let surface = panel.wl_surface();
+            let drawn = draw_tree(renderer, surface, at, scale, 1.0, kind);
+            let scaled = |own| RescaleRenderElement::from_element(own, Point::default(), cover);
+            elements.extend(drawn.into_iter().map(scaled).map(Element::from));
         }
         elements
     }
@@ -1161,18 +1077,15 @@ impl State {
         to: &mut Layers,
     ) {
         for ghost in self.ghosts.iter().rev() {
-            let Origin::Window {
-                space, is_floating, ..
-            } = ghost.origin
-            else {
+            let Origin::Window(left) = &ghost.origin else {
                 continue;
             };
-            let stance = stances.iter().find(|stance| stance.space == space);
+            let stance = stances.iter().find(|stance| stance.space == left.space);
             let Some(stance) = stance.filter(|_| ghost.on == monitor.name) else {
                 continue;
             };
             let (elements, shadows) = self.draw_ghost(renderer, brush, ghost, *stance);
-            if is_floating {
+            if left.is_floating {
                 to.floating.extend(elements);
                 to.floating.extend(shadows);
             } else {
@@ -1304,6 +1217,9 @@ impl State {
         for layer in [Layer::Bottom, Layer::Background] {
             elements.extend(self.draw_panels(renderer, &brush, monitor, layer, viewer));
         }
+        let (ground, kind) = (&monitor.ground, Kind::Unspecified);
+        let ground = SolidColorRenderElement::from_buffer(ground, (0, 0), scale, 1.0, kind);
+        elements.push(ground.into());
         elements
     }
 }

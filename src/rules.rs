@@ -171,9 +171,20 @@ impl Rule {
             && (self.title.is_empty() || fits(&self.title, title))
     }
 
+    pub fn fitting<'a>(
+        all: &'a [Self],
+        app: &'a str,
+        title: &'a str,
+    ) -> impl Iterator<Item = usize> + 'a {
+        let own = all.iter().enumerate();
+        own.filter(move |(_, rule)| rule.is_for(app, title))
+            .map(|(at, _)| at)
+    }
+
     pub fn over(all: &[Self], app: &str, title: &str) -> Self {
         let mut found = Self::default();
-        for rule in all.iter().filter(|rule| rule.is_for(app, title)) {
+        for at in Self::fitting(all, app, title) {
+            let rule = &all[at];
             found.workspace = rule.workspace.or(found.workspace);
             found.float = rule.float.or(found.float);
             found.fullscreen = rule.fullscreen.or(found.fullscreen);

@@ -44,6 +44,7 @@ pub struct Monitor {
     pub is_main: bool,
     pub space: u32,
     pub backdrop: SolidColorBuffer,
+    pub ground: SolidColorBuffer,
     pub(crate) cover: Id,
     pub redraw: bool,
     pub(crate) pointer_moved: bool,
@@ -267,6 +268,7 @@ impl State {
                 is_main: shown.is_main,
                 space: 0,
                 backdrop: SolidColorBuffer::default(),
+                ground: SolidColorBuffer::default(),
                 cover: Id::new(),
                 redraw: true,
                 pointer_moved: false,
@@ -453,6 +455,7 @@ impl State {
         self.arrange();
         let next = self.last_used_in(number);
         self.focus(next);
+        self.bring_held(number);
         self.bring_pointer(&name);
     }
 
@@ -504,8 +507,7 @@ impl State {
         };
         let (from, is_fullscreen) = (pane.space, pane.is_fullscreen);
         let is_tiled = pane.is_in_tree();
-        let gap = self.config.windows.gap;
-        let bounds = self.workarea(self.monitor_of(number));
+        let (bounds, gap) = (self.workarea(number), self.gap_in(number));
         let beside = self.last_tiled_in(number).cloned();
         if is_fullscreen {
             self.leave_fullscreen_in(number);

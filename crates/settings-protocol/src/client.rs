@@ -1,4 +1,5 @@
 use crate::{Changes, Description, INTERFACE, PATH};
+use serde_json::Value;
 use std::time::Duration;
 use zbus::proxy::{Builder, CacheProperties};
 use zbus::{Connection, DBusError, Error, Proxy};
@@ -45,4 +46,15 @@ pub async fn apply(bus: &Connection, name: &str, changes: &Changes) -> Result<()
 pub async fn run(bus: &Connection, name: &str, action: &str) -> Result<(), String> {
     let proxy = proxy(bus, name).await?;
     proxy.call("Run", &(action,)).await.map_err(text)
+}
+
+pub async fn ask(bus: &Connection, name: &str, question: &Value) -> Result<Value, String> {
+    let proxy = proxy(bus, name).await?;
+    let question = (question.to_string(),);
+    let answer = tokio::time::timeout(PATIENCE, proxy.call::<_, _, String>("Ask", &question));
+    let answer = answer
+        .await
+        .map_err(|_| format!("{name} does not answer"))?
+        .map_err(text)?;
+    serde_json::from_str(&answer).map_err(|error| error.to_string())
 }

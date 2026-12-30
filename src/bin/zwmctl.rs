@@ -21,6 +21,7 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   configerrors                  Mistakes in the settings file
   cursorpos                     Place of the pointer
   devices                       Keyboards, mice, pens and touch screens
+  elements [WINDOW]             Elements of a window that stylesheets can choose
   events                        Print changes of windows, workspaces, screens and
                                 captures until it is stopped
   getoption ID                  One setting
@@ -46,6 +47,8 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   shutdown then COMMAND         Also run COMMAND after the session has ended, such
                                 as systemctl poweroff
   shutdown cancel               Stop waiting and keep the session
+  stylesheet                    The settings and the theme.toml as a stylesheet, which
+                                the style.css files change
   version                       Version of zestwm
   workspaces                    Workspaces with windows or on a screen
 

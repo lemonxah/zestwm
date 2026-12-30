@@ -29,6 +29,7 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 pub struct Seen {
     pub size: (i32, i32),
     pub keys: Vec<(u32, bool)>,
+    pub is_asked_to_close: bool,
     pressed: u32,
     configured: Option<u32>,
 }
@@ -175,6 +176,9 @@ impl Dispatch<XdgToplevel, ()> for Seen {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if matches!(event, xdg_toplevel::Event::Close) {
+            seen.is_asked_to_close = true;
+        }
         if let xdg_toplevel::Event::Configure { width, height, .. } = event {
             seen.size = (width, height);
         }

@@ -13,7 +13,7 @@ const CONTRAST: f32 = 0.9;
 type Trash = Arc<Mutex<Vec<Level>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Amount {
+pub struct Amount {
     pub size: f32,
     pub passes: usize,
     pub vibrancy: f32,

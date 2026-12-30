@@ -7,7 +7,7 @@ use crate::windows::{Drag, Pane, cascaded, centred};
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Point, Size};
 
-const PART: (i32, i32) = (2, 3);
+pub(crate) const PART: (i32, i32) = (2, 3);
 const STEP: i32 = 12;
 
 impl Config {
@@ -128,7 +128,7 @@ impl State {
             .filter(|pane| pane.space == number && !pane.is_tiled() && !pane.is_fullscreen)
             .map(Pane::floating)
             .collect();
-        let step = self.config.bars.height + STEP;
+        let step = self.look.bars.height + STEP;
         cascaded(centred(size, bounds, bounds), &taken, bounds, step)
     }
 
@@ -143,7 +143,7 @@ impl State {
                 continue;
             }
             let monitor = self.monitor_of(number);
-            let (screen, bounds) = (monitor.area, self.workarea(monitor));
+            let (screen, bounds) = (monitor.area, self.workarea(number));
             let (part, whole) = PART;
             let size = (bounds.size.w * part / whole, bounds.size.h * part / whole);
             let area = self.place_in_stack(size.into(), number, bounds);
@@ -262,8 +262,7 @@ impl State {
             return;
         };
         let number = pane.space;
-        let bounds = self.workarea(self.monitor_of(number));
-        let gap = self.config.windows.gap;
+        let (bounds, gap) = (self.workarea(number), self.gap_in(number));
         if let Some(space) = self.space_mut(number) {
             let from = middle(from).to_i32_round();
             space.tiles.enter(window, direction, from, bounds, gap);
