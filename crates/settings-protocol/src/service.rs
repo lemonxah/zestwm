@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use zbus::Connection;
-use zbus::fdo::DBusProxy;
+use zbus::fdo::{DBusProxy, RequestNameFlags};
 use zbus::message::Header;
 use zbus::names::OwnedUniqueName;
 use zbus::object_server::SignalEmitter;
@@ -159,13 +159,15 @@ impl Settings {
 }
 
 pub async fn serve(bus: &Connection, name: &str, provider: impl Provider) -> zbus::Result<()> {
-    serve_with(bus, name, provider).await.map(|_| ())
+    let flags = RequestNameFlags::empty();
+    serve_with(bus, name, provider, flags).await.map(|_| ())
 }
 
 async fn serve_with(
     bus: &Connection,
     name: &str,
     mut provider: impl Provider,
+    flags: RequestNameFlags,
 ) -> zbus::Result<Use> {
     let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
     provider.connect(Tell(tell));
@@ -181,7 +183,7 @@ async fn serve_with(
         used: used.clone(),
     };
     bus.object_server().at(PATH, settings).await?;
-    bus.request_name(name.to_owned()).await?;
+    bus.request_name_with_flags(name.to_owned(), flags).await?;
     Ok(used)
 }
 
@@ -204,7 +206,7 @@ pub async fn serve_on_until_idle(
     provider: impl Provider,
     idle: Duration,
 ) -> zbus::Result<()> {
-    let used = serve_with(bus, name, provider).await?;
+    let used = serve_with(bus, name, provider, RequestNameFlags::default()).await?;
     loop {
         match idle.checked_sub(used.quiet()) {
             Some(left) if !left.is_zero() => tokio::time::sleep(left).await,

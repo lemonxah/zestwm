@@ -3,6 +3,7 @@ mod drawing;
 mod dressing;
 mod drops;
 mod modes;
+mod names;
 mod pointers;
 mod previews;
 mod recording;

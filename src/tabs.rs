@@ -96,6 +96,14 @@ impl State {
         group.find_map(|tab| self.pane(&tab.window).filter(|pane| !pane.is_hidden()))
     }
 
+    pub(crate) fn space_to_list(&self, pane: &Pane) -> u32 {
+        if pane.is_aside() {
+            pane.came_from
+        } else {
+            self.shown_tab_of(pane).unwrap_or(pane).space
+        }
+    }
+
     pub(crate) fn turn_to_tab(&mut self, window: &Window) {
         let Some(hidden) = self.pane(window).filter(|pane| pane.is_hidden()) else {
             return;

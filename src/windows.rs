@@ -93,6 +93,7 @@ pub struct Pane {
     pub(crate) look: Look,
     pub(crate) thickness: i32,
     pub(crate) aside: Option<u64>,
+    pub(crate) came_from: u32,
     pub(crate) rule: Rule,
     pub(crate) bar: i32,
     pub(crate) is_stacked: bool,
@@ -223,6 +224,7 @@ impl Pane {
             base: on.area.loc,
             thickness,
             aside: None,
+            came_from: HIDDEN,
             rule: Rule::default(),
             bar: 0,
             is_stacked: false,
@@ -682,6 +684,7 @@ impl State {
                 pane.stands_on(place.base.into());
             }
             pane.aside = place.aside;
+            pane.came_from = place.came_from;
             pane.is_large = place.is_large;
             pane.tiles_again = place.tiles_again;
         }
@@ -806,6 +809,7 @@ impl State {
         let had_focus = self.focused() == Some(window);
         let number = self.pane(window).map(|pane| pane.space);
         self.waiting.retain(|waiting| waiting.window != *window);
+        self.shown_again.retain(|(known, _)| known != window);
         self.free_place(window);
         self.leave_window(window);
         let Some(at) = self.panes.iter().position(|pane| pane.window == *window) else {

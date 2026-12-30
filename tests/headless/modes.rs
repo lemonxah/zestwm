@@ -231,6 +231,80 @@ fn a_stacked_workspace_has_title_bars_that_work() {
 }
 
 #[test]
+fn a_tile_that_asks_to_be_minimised_hears_that_it_is_shown() {
+    let Some(session) = start(&["900x600"], "") else {
+        return;
+    };
+    let mut windows = open(&session, &[ORANGE, TEAL]);
+    for way in ["tiled", "tabbed"] {
+        session.ask(&format!("dispatch mode {way}"));
+        settle(&mut windows);
+        for (at, heard) in [(1, &[true][..]), (0, &[true, false])] {
+            let id = at as u64 + 1;
+            let before = area(&session, id);
+            windows[at].seen.active.clear();
+            windows[at].ask_small();
+            assert_eq!(windows[at].seen.active, heard, "{way}");
+            assert!(!is(&session, id, "aside"));
+            assert_eq!(area(&session, id), before);
+            assert_eq!(focused(&session), 2);
+        }
+    }
+}
+
+#[test]
+fn a_minimised_window_goes_back_to_its_workspace_and_place() {
+    let Some(session) = start(&["1000x700", "1000x700"], "") else {
+        return;
+    };
+    let mut windows = open(&session, &[ORANGE, TEAL]);
+    let number = client(&session, 1)["workspace"].as_u64().unwrap();
+    let screen = client(&session, 1)["monitor"].clone();
+    let space = |name: &str| {
+        let all = session.ask("workspaces");
+        let mut all = all.as_array().unwrap().iter();
+        all.find(|space| space["id"] == number).unwrap()[name].clone()
+    };
+    session.ask("dispatch turn-stacked");
+    session.ask("dispatch resize 1 400 300");
+    session.ask("dispatch move 1 120 90");
+    settle(&mut windows);
+    let place = area(&session, 1);
+    for _ in 0..2 {
+        windows[0].ask_small();
+        windows[1].ask_small();
+        let hidden = client(&session, 1);
+        assert_eq!(
+            (&hidden["aside"], &hidden["from"]),
+            (&true.into(), &number.into())
+        );
+        assert_eq!(
+            (&hidden["workspace"], &hidden["monitor"]),
+            (&0.into(), &screen)
+        );
+        assert_eq!((space("windows"), space("aside")), (0.into(), 2.into()));
+        session.ask("dispatch workspace 5");
+        session.ask("dispatch focus 1");
+        let shown = client(&session, 1);
+        assert_eq!(
+            (&shown["workspace"], &shown["from"]),
+            (&number.into(), &Value::Null)
+        );
+        assert!(is(&session, 1, "visible") && !is(&session, 1, "floating"));
+        assert_eq!((focused(&session), area(&session, 1)), (1, place));
+        session.ask("dispatch focus 2");
+        assert_eq!((space("windows"), space("aside")), (2.into(), 0.into()));
+    }
+    windows[0].ask_small();
+    session.ask("dispatch focus-monitor HEADLESS-2");
+    let screens = session.ask("monitors");
+    let mut screens = screens.as_array().unwrap().iter();
+    let other = screens.find(|one| one["name"] == "HEADLESS-2").unwrap()["workspace"].clone();
+    session.ask("dispatch turn-aside");
+    assert_eq!(client(&session, 1)["workspace"], other);
+}
+
+#[test]
 fn a_workspace_is_made_tiled_with_the_layout_it_had() {
     let Some(session) = start(&["900x600"], "") else {
         return;

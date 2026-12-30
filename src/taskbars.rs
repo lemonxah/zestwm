@@ -192,7 +192,7 @@ impl State {
             (Mark::Maximized, pane.fills_the_screen()),
         ];
         let marks = marks.into_iter().filter(|(_, is_set)| *is_set);
-        let space = self.shown_tab_of(pane).unwrap_or(pane).space;
+        let space = self.space_to_list(pane);
         Listed {
             pane: pane.id,
             told: Told {
@@ -278,7 +278,10 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
             Request::Activate { .. } => state.show(&window),
             Request::Close => close(&window),
             Request::SetMinimized => state.put_aside(&window),
-            Request::UnsetMinimized => state.take_back(&window),
+            Request::UnsetMinimized => {
+                state.take_back(&window);
+                state.tell_it_is_shown(&window);
+            }
             Request::SetMaximized => state.maximise(&window, Some(true)),
             Request::UnsetMaximized => state.maximise(&window, Some(false)),
             Request::SetFullscreen { output } => {

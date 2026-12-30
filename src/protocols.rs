@@ -49,7 +49,7 @@ use smithay::wayland::selection::primary_selection::{
 };
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
 use smithay::wayland::shell::xdg::{
-    PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+    PopupSurface, PositionerState, ShellClient, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::xdg_activation::{
@@ -417,6 +417,10 @@ impl State {
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.protocols.shell
+    }
+
+    fn client_pong(&mut self, client: ShellClient) {
+        self.hear_answer(&client);
     }
 
     fn new_toplevel(&mut self, toplevel: ToplevelSurface) {

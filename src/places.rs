@@ -35,6 +35,7 @@ pub(crate) struct Place {
     pub floating: (i32, i32, i32, i32),
     pub base: (i32, i32),
     pub aside: Option<u64>,
+    pub came_from: u32,
     pub spot: usize,
     pub tab: usize,
     pub recent: usize,
@@ -230,6 +231,7 @@ impl State {
                 ),
                 base: (base.x, base.y),
                 aside: pane.aside,
+                came_from: pane.came_from,
                 spot: number_of(&shown.window).unwrap_or(at),
                 tab: tabs.position(|tab| tab.window == pane.window).unwrap_or(0),
                 recent: newer

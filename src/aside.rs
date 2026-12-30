@@ -1,3 +1,4 @@
+use crate::layouts::Way;
 use crate::state::State;
 use crate::tree::Area;
 use crate::windows::{Mode, Pane, centred};
@@ -36,6 +37,7 @@ impl State {
             pane.tiles_again = pane.is_stacked && pane.is_in_tree();
             pane.float_in(bounds, screen);
             pane.aside = Some(order);
+            pane.came_from = number;
             pane.space = HIDDEN;
         }
         self.arrange();
@@ -53,9 +55,19 @@ impl State {
             self.turn_to_tab(window);
             return;
         }
-        let monitor = self.active_monitor();
-        let (number, screen) = (monitor.space, monitor.area);
+        let before = pane.came_from;
+        let goes_back =
+            before != HIDDEN && (pane.tiles_again || self.way_of(before) == Way::Stacked);
+        if goes_back {
+            self.bring_to(window, before, true);
+        } else {
+            self.bring_to(window, self.active_monitor().space, false);
+        }
+    }
+
+    fn bring_to(&mut self, window: &Window, number: u32, goes_back: bool) {
         self.open_space(number);
+        let screen = self.monitor_of(number).area;
         let (bounds, gap) = (self.workarea(number), self.gap_in(number));
         let beside = self.last_tiled_in(number).cloned();
         let mut tiles_again = false;
@@ -65,6 +77,8 @@ impl State {
             tiles_again = std::mem::take(&mut pane.tiles_again);
             if tiles_again {
                 pane.mode = Mode::Tiled;
+                pane.aside = None;
+            } else if goes_back {
                 pane.aside = None;
             } else {
                 pane.put_in_the_middle_of(screen);
@@ -90,7 +104,11 @@ impl State {
         let here = kept.clone().find(|pane| pane.space == space);
         let hidden = kept.filter(|pane| pane.is_hidden());
         let next = here.or_else(|| hidden.min_by_key(|pane| pane.aside));
-        if let Some(window) = next.map(|pane| pane.window.clone()) {
+        if let Some((window, is_hidden)) = next.map(|pane| (pane.window.clone(), pane.is_hidden()))
+        {
+            if is_hidden {
+                self.bring_to(&window, space, false);
+            }
             self.show(&window);
         }
     }

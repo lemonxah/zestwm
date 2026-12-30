@@ -504,8 +504,9 @@ impl State {
             "maximised": pane.fills_the_screen(),
             "focused": self.focused() == Some(&pane.window),
             "workspace": space,
-            "monitor": *self.monitor_of(space).name,
+            "monitor": *self.monitor_of(self.space_to_list(pane)).name,
             "aside": pane.is_aside(),
+            "from": pane.is_aside().then_some(pane.came_from),
             "tabs": tabs,
             "visible": self.is_visible(pane),
             "x": loc.x,
@@ -589,10 +590,13 @@ impl State {
             .iter()
             .map(|space| {
                 let windows = self.panes.iter().filter(|pane| pane.space == space.number);
+                let asides = self.panes.iter().filter(|pane| pane.is_aside());
+                let asides = asides.filter(|pane| pane.came_from == space.number);
                 json!({
                     "id": space.number,
                     "monitor": *self.monitor_of(space.number).name,
                     "windows": windows.count(),
+                    "aside": asides.count(),
                     "last": self.newest_in(space.number).map(|pane| pane.id),
                     "visible": self.is_shown(space.number),
                     "mode": space.tiles.way.name(),

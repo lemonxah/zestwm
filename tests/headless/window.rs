@@ -30,6 +30,7 @@ pub struct Seen {
     pub size: (i32, i32),
     pub keys: Vec<(u32, bool)>,
     pub is_asked_to_close: bool,
+    pub active: Vec<bool>,
     pressed: u32,
     configured: Option<u32>,
 }
@@ -92,6 +93,12 @@ impl Window {
         } else {
             self.toplevel.unset_maximized();
         }
+        self.settle();
+    }
+
+    pub fn ask_small(&mut self) {
+        self.toplevel.set_minimized();
+        self.settle();
         self.settle();
     }
 
@@ -179,8 +186,17 @@ impl Dispatch<XdgToplevel, ()> for Seen {
         if matches!(event, xdg_toplevel::Event::Close) {
             seen.is_asked_to_close = true;
         }
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+        if let xdg_toplevel::Event::Configure {
+            width,
+            height,
+            states,
+        } = event
+        {
             seen.size = (width, height);
+            let mut states = states.as_chunks::<4>().0.iter();
+            let active = xdg_toplevel::State::Activated as u32;
+            let is_active = states.any(|state| *state == active.to_ne_bytes());
+            seen.active.push(is_active);
         }
     }
 }

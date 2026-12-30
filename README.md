@@ -74,9 +74,9 @@ Each workspace has one of three modes, and each mode has a shortcut and a comman
 - Floating: dialogs and windows with a fixed size float by themselves
 - Fullscreen: one window at a time. It goes back to its place afterwards. Windows of other programs open behind it, windows of the same program in front of it
 - Tabs in one place: Super+Ctrl+arrow puts the window with focus into one place with the window in that direction, and Super+T with the window before. Super+T takes it out again. The other windows stay tiled. A window that is dropped on the title bar or the tabs of another one joins it as well. A click, the wheel above the tabs, Super+Tab and Super+Grave change the tab. With `tabs = false` in `[bars]` there are small marks above the window instead of the row. Marks need a `gap` or `outer-gap` above the window, otherwise they are drawn over its edge
-- Aside: Super+Shift+Minus hides the window with focus. Super+Minus shows it, floating on the current workspace, and hides it again. With several windows aside, it shows the one that has waited longest
+- Aside: Super+Shift+Minus hides the window with focus. Super+Minus shows it, floating on the current workspace, and hides it again. With several windows aside, it shows the one that has waited longest. A window that was put aside on a stacked workspace goes back to its workspace and place when it is chosen in the bar of zestshell, in another taskbar or with `zwmctl dispatch focus`
 
-Taskbars with `wlr-foreign-toplevel-management` list, focus, close and minimise windows. To minimise is to put aside. They maximise windows on stacked workspaces.
+Taskbars with `wlr-foreign-toplevel-management` list, focus, close and minimise windows. To minimise is to put aside. They maximise windows on stacked workspaces. The minimise button of a program works on stacked workspaces. On tiled and tabbed ones the window stays, and the program is told that it is still shown.
 
 | Layout | Tiles |
 | --- | --- |
@@ -732,7 +732,7 @@ The socket is `$XDG_RUNTIME_DIR/zestwm/<display>.sock`, and its path is in `ZEST
 | `capture-started`, `capture-stopped` | `capture` | A program starts or stops to record or share a screen or a window |
 | `reloaded` | `problem` | The settings file was read again |
 
-`monitors`, `workspaces`, `window` and `capture` have the fields of `zwmctl monitors`, `workspaces`, `clients` and `captures`. `clients` also has `recent` and `identifier`.
+`monitors`, `workspaces`, `window` and `capture` have the fields of `zwmctl monitors`, `workspaces`, `clients` and `captures`. `clients` also has `recent` and `identifier`. For a window that was put aside, `workspace` is 0 and `from` is the workspace it left. `aside` in `workspaces` is the count of these windows.
 
 ```json
 {"event":"capture-started","capture":{"id":1,"monitor":"DP-3","window":null,"pid":4242}}

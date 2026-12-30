@@ -13,4 +13,4 @@ git ls-files --cached --others --exclude-standard --deduplicate -z |
     tar --null --files-from=- --transform "s|^|zestwm-$VERSION/|" -czf "$WORK/zestwm-${VERSION/-/}.tar.gz"
 export ZESTWM_TARGET_DIR="$PWD/target"
 cd "$WORK"
-makepkg --force --nodeps --noconfirm
+makepkg --force --nodeps --noconfirm --cleanbuild

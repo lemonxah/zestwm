@@ -5,10 +5,12 @@ use crate::state::State;
 use crate::tree::{Area, Direction, neighbour};
 use crate::windows::{Drag, Pane, cascaded, centred};
 use smithay::desktop::Window;
-use smithay::utils::{Logical, Point, Size};
+use smithay::utils::{Logical, Point, SERIAL_COUNTER, Size};
+use smithay::wayland::shell::xdg::ShellClient;
 
 pub(crate) const PART: (i32, i32) = (2, 3);
 const STEP: i32 = 12;
+const ANSWERS: u8 = 3;
 
 impl Config {
     fn tiles_for<T>(&self, number: u32) -> Tiles<T> {
@@ -170,8 +172,56 @@ impl State {
     }
 
     pub(crate) fn minimise(&mut self, window: &Window) {
-        if self.pane(window).is_some_and(|pane| pane.is_stacked) {
+        let Some(pane) = self.pane(window) else {
+            return;
+        };
+        if pane.is_stacked {
             self.put_aside(window);
+        } else {
+            self.tell_it_is_shown(window);
+        }
+    }
+
+    pub(crate) fn tell_it_is_shown(&mut self, window: &Window) {
+        let toplevel = window.toplevel();
+        if let Some(toplevel) = toplevel.filter(|own| own.is_initial_configure_sent()) {
+            self.shown_again.retain(|(known, _)| known != window);
+            self.shown_again.push((window.clone(), ANSWERS));
+            let _ = toplevel.client().send_ping(SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    pub(crate) fn hear_answer(&mut self, client: &ShellClient) {
+        let mut waits = false;
+        let mut ready = Vec::new();
+        self.shown_again.retain_mut(|(window, answers)| {
+            let toplevel = window.toplevel().filter(|own| own.alive());
+            let Some(toplevel) = toplevel else {
+                return false;
+            };
+            if toplevel.client() != *client {
+                return true;
+            }
+            *answers -= 1;
+            if *answers == 0 {
+                ready.push(window.clone());
+            } else {
+                waits = true;
+            }
+            *answers > 0
+        });
+        if waits {
+            let _ = client.send_ping(SERIAL_COUNTER.next_serial());
+        }
+        for window in ready {
+            let is_open = self.pane(&window).is_some_and(|pane| !pane.is_hidden());
+            let has_focus = self.focused() == Some(&window);
+            if let Some(toplevel) = window.toplevel().filter(|_| is_open) {
+                window.set_activated(true);
+                toplevel.send_configure();
+                window.set_activated(has_focus);
+                toplevel.send_pending_configure();
+            }
         }
     }
 
