@@ -31,6 +31,7 @@ pub enum Action {
     Join(Direction),
     TurnTabbed,
     TurnStacked,
+    MakeTiled,
     NextLayout,
     PreviousLayout,
     Maximise,
@@ -121,7 +122,7 @@ pub struct Keys {
 }
 
 impl Action {
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 54] = [
         Self::Terminal,
         Self::Close,
         Self::Fullscreen,
@@ -137,6 +138,7 @@ impl Action {
         Self::PreviousLayout,
         Self::TurnTabbed,
         Self::TurnStacked,
+        Self::MakeTiled,
         Self::Maximise,
         Self::TurnTab,
         Self::Join(Direction::Left),
@@ -239,6 +241,11 @@ impl Action {
                 "Stacked mode of the workspace on or off",
                 "Super+S",
             ),
+            Self::MakeTiled => (
+                "make-tiled",
+                "Tiled mode of the workspace, with the layout it had",
+                "Super+D",
+            ),
             Self::NextLayout => ("next-layout", "Go to the next layout for tiles", "Super+N"),
             Self::PreviousLayout => (
                 "previous-layout",
@@ -294,6 +301,7 @@ impl Action {
                 | Self::Join(_)
                 | Self::TurnTabbed
                 | Self::TurnStacked
+                | Self::MakeTiled
                 | Self::NextLayout
                 | Self::PreviousLayout
                 | Self::Maximise

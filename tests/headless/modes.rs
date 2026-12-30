@@ -231,6 +231,26 @@ fn a_stacked_workspace_has_title_bars_that_work() {
 }
 
 #[test]
+fn a_workspace_is_made_tiled_with_the_layout_it_had() {
+    let Some(session) = start(&["900x600"], "") else {
+        return;
+    };
+    let _windows = open(&session, &[ORANGE, TEAL, RED]);
+    session.ask("dispatch layout columns");
+    let tiles = [1, 2, 3].map(|id| area(&session, id));
+    let columns = ("tiled".to_owned(), "columns".to_owned());
+    for before in ["tabbed", "stacked", "tiled"] {
+        session.ask(&format!("dispatch mode {before}"));
+        assert_eq!(mode(&session, 1).0, before);
+        session.ask("input key Super+D");
+        assert_eq!(mode(&session, 1), columns, "{before}");
+        session.ask("dispatch make-tiled");
+        assert_eq!(mode(&session, 1), columns, "{before}, twice");
+        assert_eq!([1, 2, 3].map(|id| area(&session, id)), tiles, "{before}");
+    }
+}
+
+#[test]
 fn a_program_with_its_own_title_bar_gets_no_second_one() {
     let more = "[layout]\nmode = \"stacked\"\n[[window]]\napp = \"wanted\"\nbar = true\n";
     let Some(session) = start(&["1000x700"], more) else {

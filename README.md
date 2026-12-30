@@ -64,7 +64,7 @@ Each workspace has one of three modes, and each mode has a shortcut and a comman
 
 | Mode | Windows | Change |
 | --- | --- | --- |
-| `tiled` | Beside each other in a layout, without title bars | |
+| `tiled` | Beside each other in a layout, without title bars | Super+D, with the layout it had |
 | `tabbed` | One window at a time, with a row of tabs above it | Super+W, and again for tiled |
 | `stacked` | Free places, one above the other, with title bars | Super+S, and again for tiled |
 
@@ -129,6 +129,7 @@ While `zestwm` runs in a window, Alt takes the place of Super.
 | Super+Shift+1 to 9 | Move the window to a workspace |
 | Super+W | Tabbed or tiled workspace |
 | Super+S | Stacked or tiled workspace |
+| Super+D | Tiled workspace, with the layout it had |
 | Super+N, Super+Shift+N | Go to the next layout for tiles, or the one before |
 | Super+Shift+F | Maximise on a stacked workspace, or back |
 | Super+Ctrl+arrow | Put the window into a tab with the one in that direction |

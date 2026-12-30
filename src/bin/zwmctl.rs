@@ -76,7 +76,7 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   dispatch maximise [WINDOW]    Maximise on a stacked workspace, or back
   dispatch mode NAME [WORKSPACE]
                                 Mode of a workspace: tiled, tabbed or stacked.
-                                Also turn-tabbed and turn-stacked
+                                Also turn-tabbed, turn-stacked and make-tiled
   dispatch move WINDOW X Y      Move a floating window
   dispatch move-left            Move the window with focus. Also -right, -up, -down
   dispatch move-to-workspace NUMBER [WINDOW]

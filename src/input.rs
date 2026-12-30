@@ -286,6 +286,7 @@ impl State {
             }
             Action::TurnTabbed => self.turn_way(Way::Tabbed),
             Action::TurnStacked => self.turn_way(Way::Stacked),
+            Action::MakeTiled => self.set_way(self.active_monitor().space, Way::Tiled),
             Action::NextLayout => self.next_layout(1),
             Action::PreviousLayout => self.next_layout(-1),
             Action::Maximise => {
