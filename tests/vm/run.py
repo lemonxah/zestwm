@@ -15,7 +15,7 @@ START = time.monotonic()
 PROFILE = """
 if [ "$(tty)" = /dev/tty1 ] && [ ! -e /tmp/ran ]; then
     touch /tmp/ran
-    exec systemd-cat --identifier=zestwm zestwm
+    exec systemd-cat --identifier=zestwm zestwm-watch
 fi
 """
 CONFIG = """
@@ -82,7 +82,7 @@ def until(machine, what, words, wanted, seconds=15):
 
 
 def install(machine):
-    for name in ("zestwm", "zwmctl"):
+    for name in ("zestwm", "zestwm-watch", "zwmctl"):
         machine.copy(BUILD / name, f"source/build/{name}")
     for name in ("data", "pkg/stage.sh", "README.md"):
         machine.copy(SOURCE / name, f"source/{name}")
@@ -108,13 +108,13 @@ def windows(machine, count):
     return until(machine, f"{count} windows", "clients", lambda known: len(known) == count)
 
 
-def go_to(machine, x, y):
+def go_to(machine, x, y, near=15):
     for _ in range(12):
         at = ask(machine, "cursorpos")
         away = (x - at["x"], y - at["y"])
-        if max(map(abs, away)) < 15:
+        if max(map(abs, away)) < near:
             return
-        machine.move(*(round(way * 0.7) for way in away))
+        machine.move(*(round(way * 0.7) or (way > 0) - (way < 0) for way in away))
     raise RuntimeError(f"the pointer does not get to {x} {y}")
 
 
@@ -387,6 +387,101 @@ def restart(machine):
     machine.wait("the session to end", "pgrep -x zestwm || echo ended", lambda output: output == "ended")
     assert machine.run(f"{told} | grep -c WAYLAND || true") == "0"
     step(machine, "Super+M ends the session")
+
+
+def crash(machine):
+    begin(machine)
+    for count in (1, 2):
+        machine.press("meta_l", "ret")
+        windows(machine, count)
+    control(machine, "dispatch mode stacked")
+    time.sleep(1.5)
+    kept = ("class", "workspace", "monitor", "x", "y", "width", "height", "focused")
+    places = lambda known: sorted(str([window[name] for name in kept]) for window in known)
+    process = lambda: machine.run("pgrep -x zestwm", check=False)
+    before, old, shown = ask(machine, "clients"), process(), machine.picture("1-before")
+    watch = machine.run("pgrep -x zestwm-watch")
+    started = time.monotonic()
+    machine.run(f"kill -KILL {old}")
+    after = until(machine, "the windows", "clients", lambda known: len(known) == 2 and known[0]["pid"] != before[0]["pid"], 30)
+    step(machine, f"the windows are back {time.monotonic() - started:.1f} s after a crash")
+    assert process() != old
+    assert machine.run("pgrep -x zestwm-watch") == watch
+    assert places(after) == places(before), (places(before), places(after))
+    assert ask(machine, "workspaces")[0]["mode"] == "stacked"
+    time.sleep(1.5)
+    found = differences(shown, machine.picture("2-after"))
+    assert found < 1500, found
+    machine.type("ls")
+    machine.press("ret")
+    time.sleep(0.6)
+    assert differences(shown, machine.picture("3-typed")) > 100
+    step(machine, "the places, the mode and the keyboard are as before")
+
+    old = process()
+    machine.run(f"kill -ABRT {old}")
+    machine.wait("the session without windows", "XDG_RUNTIME_DIR=/run/user/1000 zwmctl -j clients", lambda output: output == "[]")
+    assert process() not in ("", old)
+    machine.press("meta_l", "ret")
+    windows(machine, 1)
+    step(machine, "a second crash within a minute starts without the windows")
+
+    machine.run(f"kill -KILL {process()}")
+    machine.wait("the end", "pgrep -x 'zestwm|zestwm-watch' || echo ended", lambda output: output == "ended")
+    active = "cat /sys/class/tty/tty0/active"
+    machine.press("ctrl", "alt", "f3")
+    machine.wait("the text console", active, lambda output: output == "tty3")
+    step(machine, "a third crash ends the session, and the text consoles work")
+
+
+def zoom(machine):
+    begin(machine, "printf '[windows]\\nactive = \"#00ff00\"\\n[animations]\\nwobble = true\\n' >> .config/zestwm/config.toml")
+    machine.press("meta_l", "ret")
+    window = windows(machine, 1)[0]
+    edge = window["x"]
+    go_to(machine, edge + 6, 400)
+    time.sleep(1)
+
+    def border(name):
+        command = ["magick", str(machine.picture(name)), "-crop", "200x1+0+300", "+repage", "-depth", "8", "rgb:-"]
+        row = subprocess.run(command, capture_output=True, check=True).stdout
+        pixels = zip(row[::3], row[1::3])
+        return sum(green > 128 and red < 80 for red, green in pixels)
+
+    usual = border("1-usual")
+    assert usual == 2, usual
+    machine.press("meta_l", "ctrl", "equal")
+    until(machine, "the zoom", "monitors", lambda monitors: monitors[0]["zoom"] == 1.25)
+    control(machine, "dispatch zoom 2")
+    time.sleep(0.8)
+    larger = border("2-larger")
+    assert 3 <= larger <= 5, larger
+    machine.press("meta_l", "ctrl", "0")
+    time.sleep(0.8)
+    assert border("3-usual") == usual
+    step(machine, "the screen is made larger at the pointer and shown whole again")
+
+    control(machine, "dispatch mode stacked")
+    for words in (f"resize {window['id']} 500 400", f"move {window['id']} 200 150"):
+        control(machine, f"dispatch {words}")
+    go_to(machine, 420, 165, 8)
+    time.sleep(1)
+    place = lambda: [ask(machine, "clients")[0][name] for name in ("x", "y")]
+    before = place()
+    still = machine.picture("4-still")
+    machine.hold("btn", "left", True)
+    for _ in range(8):
+        machine.move(16, 4)
+    until(machine, "the window to follow", "clients", lambda known: known[0]["x"] > before[0] + 40)
+    machine.move(60, 10)
+    moving = machine.picture("5-moving")
+    machine.hold("btn", "left", False)
+    time.sleep(2)
+    rest = machine.picture("6-rest")
+    after = place()
+    assert after[0] > before[0] + 40 and after[1] > before[1], (before, after)
+    assert differences(still, moving) > 1000 and differences(moving, rest) > 100
+    step(machine, "a dragged window wobbles and comes to rest")
 
 
 def pointer(machine):
@@ -668,7 +763,7 @@ def cards(machine):
     assert not log, log
 
 
-SCENARIOS = {scenario.__name__: scenario for scenario in (basics, monitors, console, restart, pointer, capture, gamma, cards, devices)}
+SCENARIOS = {scenario.__name__: scenario for scenario in (basics, monitors, console, restart, crash, zoom, pointer, capture, gamma, cards, devices)}
 
 
 def run(name, number, prepared):

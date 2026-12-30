@@ -5,6 +5,7 @@ use crate::monitors::Monitor;
 use crate::profiles::Cube;
 use crate::render::{BACKGROUND, Element};
 use crate::text;
+use crate::zoom::View;
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::drm::DrmDevice;
 use smithay::backend::renderer::damage::OutputDamageTracker;
@@ -398,6 +399,7 @@ pub(crate) struct Canvas {
     glow: Option<Glow>,
     ramp: Option<(Rc<Ramp>, GlesTexture)>,
     profile: Option<(Rc<Cube>, GlesTexture)>,
+    view: Option<View>,
 }
 
 #[derive(Clone, Default)]
@@ -405,6 +407,7 @@ pub(crate) struct Finish {
     pub glow: Option<Glow>,
     pub ramp: Option<Rc<Ramp>>,
     pub profile: Option<Rc<Cube>>,
+    pub view: Option<View>,
 }
 
 pub struct Sheet {
@@ -413,6 +416,7 @@ pub struct Sheet {
     damage: DamageSnapshot<i32, Physical>,
     id: Id,
     size: Size<i32, Physical>,
+    view: Option<View>,
     gamut: Option<[f32; 9]>,
     ramp: Option<GlesTexture>,
     profile: Option<GlesTexture>,
@@ -438,7 +442,7 @@ fn keep<T>(
 
 impl Finish {
     pub fn is_needed(&self) -> bool {
-        self.glow.is_some() || self.ramp.is_some() || self.profile.is_some()
+        self.glow.is_some() || self.ramp.is_some() || self.profile.is_some() || self.view.is_some()
     }
 }
 
@@ -462,6 +466,7 @@ impl Canvas {
             glow,
             ramp: None,
             profile: None,
+            view: None,
         })
     }
 
@@ -488,6 +493,7 @@ impl Canvas {
         renderer: &mut GlesRenderer,
         scene: &[Element],
         background: [f32; 4],
+        view: Option<View>,
     ) -> Result<(Sheet, RenderElementStates), String> {
         let effects = Effects::of(renderer).ok_or("the shaders do not work")?;
         let states = {
@@ -496,7 +502,10 @@ impl Canvas {
                 .tracker
                 .render_output(renderer, &mut target, 1, scene, background)
                 .map_err(text)?;
-            if let Some(damage) = drawn.damage {
+            let has_moved = std::mem::replace(&mut self.view, view) != view;
+            if has_moved || (view.is_some() && drawn.damage.is_some()) {
+                self.damage.add([Rectangle::from_size(self.size)]);
+            } else if let Some(damage) = drawn.damage {
                 self.damage.add(damage.iter().copied());
             }
             drawn.states
@@ -507,6 +516,7 @@ impl Canvas {
             damage: self.damage.snapshot(),
             id: self.id.clone(),
             size: self.size,
+            view,
             gamut: self.glow.map(|glow| glow.output()),
             ramp: self.ramp.as_ref().map(|(_, texture)| texture.clone()),
             profile: self.profile.as_ref().map(|(_, texture)| texture.clone()),
@@ -526,10 +536,11 @@ pub(crate) fn drawn(
         glow,
         ramp,
         profile,
+        view,
     } = finish;
     let profile = profile.filter(|_| glow.is_none());
-    let scene = match (&ramp, glow) {
-        (None, Some(_)) => match direct(scene) {
+    let scene = match (&ramp, glow, view) {
+        (None, Some(_), None) => match direct(scene) {
             Ok(scene) => return Ok((scene, None)),
             Err(scene) => scene,
         },
@@ -541,7 +552,7 @@ pub(crate) fn drawn(
         _ => Canvas::new(renderer, size, scale, glow)?,
     };
     own.use_colours(renderer, ramp, profile)?;
-    let (sheet, states) = own.draw(renderer, &scene, BACKGROUND)?;
+    let (sheet, states) = own.draw(renderer, &scene, BACKGROUND, view)?;
     *canvas = Some(own);
     Ok((vec![sheet.into()], Some(states)))
 }
@@ -572,7 +583,15 @@ impl Drawable for Sheet {
     }
 
     fn src(&self) -> Rectangle<f64, Buffer> {
-        Rectangle::from_size(self.texture.size().to_f64())
+        self.view.map_or_else(
+            || Rectangle::from_size(self.texture.size().to_f64()),
+            |view| {
+                Rectangle::new(
+                    (view.loc.x, view.loc.y).into(),
+                    (view.size.w, view.size.h).into(),
+                )
+            },
+        )
     }
 
     fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
@@ -607,6 +626,7 @@ impl RenderElement<GlesRenderer> for Sheet {
         self.effects.finish(
             frame,
             &self.texture,
+            self.src(),
             to,
             damage,
             Colours {
@@ -621,6 +641,9 @@ impl RenderElement<GlesRenderer> for Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smithay::backend::renderer::Color32F;
+    use smithay::backend::renderer::element::Kind;
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::{ExportMem, Renderer};
 
     fn near(one: [f64; 3], other: [f64; 3]) {
@@ -767,18 +790,28 @@ mod tests {
         let finish = Finish {
             glow,
             ramp,
-            profile: None,
+            ..Finish::default()
         };
         finished(renderer, colour, finish)
     }
 
     fn finished(renderer: &mut GlesRenderer, colour: [f32; 4], finish: Finish) -> [u32; 3] {
+        let pixels = drawn_pixels(renderer, colour, &[], finish);
+        pixels[8 * 16 + 8]
+    }
+
+    fn drawn_pixels(
+        renderer: &mut GlesRenderer,
+        colour: [f32; 4],
+        scene: &[Element],
+        finish: Finish,
+    ) -> Vec<[u32; 3]> {
         let size = Size::from((16, 16));
         let mut canvas = Canvas::new(renderer, size, 1.0, finish.glow).unwrap();
         canvas
             .use_colours(renderer, finish.ramp, finish.profile)
             .unwrap();
-        let (sheet, _) = canvas.draw(renderer, &[], colour).unwrap();
+        let (sheet, _) = canvas.draw(renderer, scene, colour, finish.view).unwrap();
         let mut texture: GlesTexture = renderer
             .create_buffer(Fourcc::Abgr2101010, (16, 16).into())
             .unwrap();
@@ -800,8 +833,10 @@ mod tests {
             .copy_framebuffer(&target, area, Fourcc::Abgr2101010)
             .unwrap();
         let pixels = renderer.map_texture(&copy).unwrap();
-        let pixel = u32::from_le_bytes(pixels[544..548].try_into().unwrap());
-        [0, 10, 20].map(|shift| pixel >> shift & 1023)
+        let pixels = pixels.as_chunks::<4>().0.iter();
+        pixels
+            .map(|pixel| [0, 10, 20].map(|shift| u32::from_le_bytes(*pixel) >> shift & 1023))
+            .collect()
     }
 
     fn shown(renderer: &mut GlesRenderer, colour: [f32; 4], glow: Glow) -> [f64; 3] {
@@ -877,6 +912,63 @@ mod tests {
     }
 
     #[test]
+    fn a_view_shows_a_part_of_the_screen_larger() {
+        let Ok(mut renderer) = crate::headless::renderer() else {
+            return;
+        };
+        let spot = Rectangle::new((4, 8).into(), (2, 2).into());
+        let white = SolidColorRenderElement::new(
+            Id::new(),
+            spot,
+            CommitCounter::default(),
+            Color32F::new(1.0, 1.0, 1.0, 1.0),
+            Kind::Unspecified,
+        );
+        let scene = [Element::from(white)];
+        let view = View::new((3.0, 6.0).into(), (4.0, 4.0).into());
+        let mut lit = |view: Option<View>| -> Vec<(usize, usize)> {
+            let finish = Finish {
+                view,
+                ..Finish::default()
+            };
+            let pixels = drawn_pixels(&mut renderer, [0.0, 0.0, 0.0, 1.0], &scene, finish);
+            let lit = (0..256).filter(|at| pixels[*at][0] > 512);
+            lit.map(|at| (at % 16, at / 16)).collect()
+        };
+        let area = |from: (usize, usize), size: usize| -> Vec<(usize, usize)> {
+            (0..size * size)
+                .map(|at| (from.0 + at % size, from.1 + at / size))
+                .collect()
+        };
+        assert_eq!(lit(None), area((4, 8), 2));
+        let corners = [(4, 8), (11, 8), (4, 15), (11, 15)];
+        let mut wanted = area((4, 8), 8);
+        wanted.retain(|at| !corners.contains(at));
+        assert_eq!(lit(Some(view)), wanted);
+    }
+
+    #[test]
+    fn a_moved_view_draws_the_whole_sheet_again() {
+        let Ok(mut renderer) = crate::headless::renderer() else {
+            return;
+        };
+        let size = Size::from((16, 16));
+        let mut canvas = Canvas::new(&mut renderer, size, 1.0, None).unwrap();
+        let mut draw = |start: f64| {
+            let view = View::new((start, 0.0).into(), (8.0, 8.0).into());
+            let drawn = canvas.draw(&mut renderer, &[], BACKGROUND, Some(view));
+            drawn.unwrap().0
+        };
+        let (first, same, other) = (draw(1.0), draw(1.0), draw(2.0));
+        let since = |sheet: &Sheet, last: &Sheet| {
+            let damage = sheet.damage_since(1.0.into(), Some(last.current_commit()));
+            damage.to_vec()
+        };
+        assert!(since(&same, &first).is_empty());
+        assert_eq!(since(&other, &same), [Rectangle::from_size(size)]);
+    }
+
+    #[test]
     fn a_new_ramp_draws_the_whole_sheet_again() {
         let Ok(mut renderer) = crate::headless::renderer() else {
             return;
@@ -885,7 +977,7 @@ mod tests {
         let mut canvas = Canvas::new(&mut renderer, size, 1.0, None).unwrap();
         let mut draw = |ramp: Option<Rc<Ramp>>| {
             canvas.use_colours(&mut renderer, ramp, None).unwrap();
-            canvas.draw(&mut renderer, &[], BACKGROUND).unwrap().0
+            canvas.draw(&mut renderer, &[], BACKGROUND, None).unwrap().0
         };
         let ramp = Rc::new(Ramp::dimmed(256, [0.5; 3]));
         let first = draw(Some(ramp.clone()));

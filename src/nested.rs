@@ -80,6 +80,7 @@ impl Nested {
             glow: None,
             ramp,
             profile: state.profile_on(name),
+            view: state.view_on(monitor),
         };
         let mut states = None;
         let elements = if finish.is_needed() {
@@ -181,7 +182,7 @@ pub fn run(command: Vec<OsString>) -> Result<Last, String> {
     let buffers = Buffers::of(nested.renderer());
     state.nested = Some(nested);
     state.offer_buffers(buffers)?;
-    let before = restart::before();
+    let before = restart::before()?;
     state.listen_like(before.as_ref())?;
     if let (Some(folder), Some(display)) = (control::folder(), state.socket.clone()) {
         state.offer_control(&folder, &display)?;
@@ -200,8 +201,8 @@ pub fn run(command: Vec<OsString>) -> Result<Last, String> {
     }
     state.start_x11(command);
     std::thread::spawn(font);
-    let ended = events.run(None, &mut state, State::refresh).map_err(text);
-    let last = state.last();
+    let ended = events.run(None, &mut state, State::refresh);
+    let last = state.last(ended);
     drop(state);
-    ended.map(|()| last)
+    Ok(last)
 }

@@ -1,3 +1,4 @@
+use crate::bars::Bars;
 use crate::binds::{Keys, Shortcut};
 use crate::capture::{self, Captures};
 use crate::carried::Carried;
@@ -29,7 +30,10 @@ use crate::shutdown::{Program, Shutdown, Started};
 use crate::tabs::Tabs;
 use crate::taskbars::Taskbars;
 use crate::text;
+use crate::titles;
 use crate::tree::Area;
+use crate::watch::Watch;
+use crate::watched;
 use crate::windows::{Drag, Edges, Pane, Waiting};
 use smithay::backend::renderer::element::RenderElementStates;
 use smithay::desktop::utils::{
@@ -252,6 +256,8 @@ pub struct State {
     pub(crate) gamma: Gamma,
     has_moving_pointer: bool,
     pub(crate) tabs: Tabs,
+    pub(crate) bars: Bars,
+    titles_seen: u64,
     pub(crate) asides: u64,
     pub(crate) taskbars: Taskbars,
     pub(crate) pagers: Pagers,
@@ -266,6 +272,7 @@ pub struct State {
     pub(crate) returning: Option<Returning>,
     pub(crate) told_commands: HashMap<u32, (Program, Launch)>,
     pub(crate) tidy: Tidy,
+    pub(crate) watch: Option<Watch>,
 }
 
 impl State {
@@ -431,6 +438,8 @@ impl State {
             gamma: Gamma::default(),
             has_moving_pointer: false,
             tabs: Tabs::default(),
+            bars: Bars::default(),
+            titles_seen: 0,
             asides: 0,
             taskbars: Taskbars::default(),
             pagers: Pagers::default(),
@@ -445,6 +454,7 @@ impl State {
             returning: None,
             told_commands: HashMap::new(),
             tidy: Tidy::default(),
+            watch: Watch::new(),
         };
         state
             .handle
@@ -452,6 +462,9 @@ impl State {
                 state.send_hidden_frames();
                 state.confirm_lock();
                 state.keep_tidy();
+                state.keep_for_a_crash();
+                let titles = titles::changes();
+                state.redraw |= std::mem::replace(&mut state.titles_seen, titles) != titles;
                 if state.changed_at() != state.read_at {
                     state.reload();
                 }
@@ -533,7 +546,9 @@ impl State {
             self.light_monitors();
             self.light_headless();
         }
+        self.follow_layouts(&had);
         self.arrange();
+        self.follow_x11_scale();
         Ok(())
     }
 
@@ -576,7 +591,8 @@ impl State {
             .env("WAYLAND_DISPLAY", socket)
             .env_remove("WAYLAND_SOCKET")
             .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
-            .env_remove(VARIABLE);
+            .env_remove(VARIABLE)
+            .env_remove(watched::VARIABLE);
         hide_drivers(&mut started);
         started.envs(&self.config.environment).stdin(Stdio::null());
         if let Some(control) = &self.control {
@@ -814,12 +830,14 @@ impl State {
     }
 
     pub(crate) fn redraw_pointer(&mut self) {
-        if matches!(self.cursor, CursorImageStatus::Hidden) && self.picker.is_none() {
-            return;
-        }
+        let is_hidden = matches!(self.cursor, CursorImageStatus::Hidden) && self.picker.is_none();
         let at = self.pointer_at;
         for monitor in &mut self.monitors {
-            monitor.pointer_moved |= monitor.is_near(at);
+            let is_zoomed = monitor.zoom.end() > 1.0;
+            if monitor.area.to_f64().contains(at) {
+                monitor.pointer_at = at;
+            }
+            monitor.pointer_moved |= monitor.is_near(at) && (is_zoomed || !is_hidden);
         }
     }
 

@@ -1,5 +1,6 @@
 use crate::binds::{Action, Keys, LEFT_BUTTON, MEDIA_KEYS, Shortcut, is_main_held};
 use crate::devices::Reach;
+use crate::layouts::Way;
 use crate::monitors::keep_inside;
 use crate::pads::Slide;
 use crate::picker::Wish;
@@ -38,6 +39,7 @@ enum Wanted {
 
 const TERMINAL: &str = "zestterm";
 const RIGHT_BUTTON: u32 = 0x111;
+const MIDDLE_BUTTON: u32 = 0x112;
 const WHEEL_STEP: f64 = 15.0;
 const V120: f64 = 120.0;
 const CONSOLES: u32 = 12;
@@ -284,7 +286,21 @@ impl State {
             Action::Float => self.toggle_floating(),
             Action::TurnSplit => self.turn_split(),
             Action::NextWindow => self.focus_next(),
-            Action::LastWindow => self.focus_last(),
+            Action::LastWindow => {
+                if !self.turn_tabs(1) {
+                    self.focus_last();
+                }
+            }
+            Action::TurnTabbed => self.turn_way(Way::Tabbed),
+            Action::TurnStacked => self.turn_way(Way::Stacked),
+            Action::NextLayout => self.next_layout(1),
+            Action::PreviousLayout => self.next_layout(-1),
+            Action::Maximise => {
+                if let Some(window) = self.focused().cloned() {
+                    self.maximise(&window, None);
+                }
+            }
+            Action::Join(direction) => self.join_towards(direction),
             Action::Focus(direction) => self.focus_towards(direction),
             Action::Move(direction) => self.move_towards(direction),
             Action::Workspace(number) => self.go_to_space(number),
@@ -302,6 +318,12 @@ impl State {
             Action::TurnAside => self.turn_aside(),
             Action::TurnTab => self.turn_tab(),
             Action::NextTab => self.next_tab(),
+            Action::PreviousTab => {
+                self.turn_tabs(-1);
+            }
+            Action::ZoomIn => self.zoom_by(1.0),
+            Action::ZoomOut => self.zoom_by(-1.0),
+            Action::ZoomOff => self.leave_zoom(),
             Action::PickColour => {
                 let wish = Wish {
                     format: self.config.picker.format,
@@ -414,6 +436,7 @@ impl State {
         self.update_lock();
         if !pointer.is_grabbed() {
             self.show_grip(self.border_under(to).map(|(_, edges)| edges));
+            self.look_at_bars(Some(to));
         }
         self.redraw_pointer();
     }
@@ -424,7 +447,7 @@ impl State {
         if hovered.is_some() && has_changed {
             self.hovered.clone_from(&hovered);
             if self.focused() != hovered.as_ref() {
-                self.focus(hovered);
+                self.focus_below_the_pointer(hovered);
             }
             return;
         }
@@ -532,6 +555,8 @@ impl State {
         let window = self.window_under(at).cloned();
         if window.is_some() && (window.as_ref() != self.focused() || self.panel.is_some()) {
             self.focus(window.clone());
+        } else if let Some(window) = &window {
+            self.bring_forward(window);
         }
         let panel = self
             .surface_under(at)
@@ -557,6 +582,7 @@ impl State {
                 self.show_grip(None);
                 self.is_pointer_stale = true;
             }
+            self.release_on_bar(button, at);
             return self.swallowed_buttons.remove(&button);
         }
         if self.picker.is_some() {
@@ -581,6 +607,11 @@ impl State {
             self.swallowed_buttons.insert(button);
             return true;
         }
+        let has_main = is_main_held(&self.keyboard.modifier_state(), self.nested.is_some());
+        if !has_main && self.press_on_bar(button, [LEFT_BUTTON, MIDDLE_BUTTON], at) {
+            self.swallowed_buttons.insert(button);
+            return true;
+        }
         let window = self.choose_at(at);
         let edges = match button {
             LEFT_BUTTON => Some(None),
@@ -589,7 +620,7 @@ impl State {
                 .map(|window| Some(self.nearest_edges(window, at))),
             _ => None,
         };
-        if is_main_held(&self.keyboard.modifier_state(), self.nested.is_some())
+        if has_main
             && !self.is_locked()
             && let (Some(window), Some(edges)) = (window, edges)
             && self.start_drag(&window, button, edges)
@@ -615,13 +646,20 @@ impl State {
         pointer.frame(self);
     }
 
-    fn scroll<I: InputBackend>(&mut self, event: &I::PointerAxisEvent) {
+    pub(crate) fn takes_wheel(&mut self, steps: f64) -> bool {
         if self.picker.is_some() {
-            let steps = event
-                .amount_v120(Axis::Vertical)
-                .map(|steps| steps / V120)
-                .or_else(|| Some(event.amount(Axis::Vertical)? / WHEEL_STEP));
-            self.zoom_lens(-steps.unwrap_or(0.0));
+            self.zoom_lens(-steps);
+            return true;
+        }
+        self.zooms_with_wheel(steps) || self.scroll_on_bar(self.pointer.current_location(), steps)
+    }
+
+    fn scroll<I: InputBackend>(&mut self, event: &I::PointerAxisEvent) {
+        let steps = event
+            .amount_v120(Axis::Vertical)
+            .map(|steps| steps / V120)
+            .or_else(|| Some(event.amount(Axis::Vertical)? / WHEEL_STEP));
+        if self.takes_wheel(steps.unwrap_or(0.0)) {
             return;
         }
         let source = event.source();

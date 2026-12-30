@@ -1,9 +1,11 @@
 mod capture;
+mod modes;
 mod pointers;
 mod restart;
 mod session;
 mod shortcuts;
 mod window;
+mod x11;
 
 use session::{Session, until};
 use window::Window;
@@ -92,6 +94,7 @@ fn tabs_have_marks_above_the_window() {
         "outer-gap = 0",
         "outer-gap = 20\nactive = \"#ff0000\"\ninactive = \"#0000ff\"",
     );
+    let look = format!("{look}[bars]\ntabs = false\n");
     let Some(session) = Session::start(&["800x600"], &look) else {
         return;
     };

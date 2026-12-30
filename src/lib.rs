@@ -1,5 +1,6 @@
 mod arrivals;
 mod aside;
+pub mod bars;
 pub mod binds;
 mod blur;
 mod buffers;
@@ -22,10 +23,12 @@ mod hdr;
 pub mod headless;
 mod icons;
 mod input;
+pub mod layouts;
 pub mod lens;
 mod lock;
 mod looks;
 pub mod memory;
+pub mod modes;
 pub mod monitors;
 pub mod motion;
 pub mod nested;
@@ -45,6 +48,7 @@ pub mod registered;
 mod render;
 pub mod restart;
 pub mod rules;
+mod scaled;
 mod screencopy;
 mod screens;
 mod screenshot;
@@ -55,10 +59,15 @@ pub mod state;
 mod tabs;
 mod taskbars;
 mod tearing;
+pub mod titles;
 pub mod tree;
 mod typing;
+pub mod watch;
+pub mod watched;
 pub mod windows;
+mod wobble;
 mod x11;
+mod zoom;
 
 pub(crate) fn text(error: impl ToString) -> String {
     error.to_string()

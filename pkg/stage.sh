@@ -11,7 +11,7 @@ case "$DEST" in
     *) PREFIX="$DEST" ;;
 esac
 
-install -Dm755 -t "$DEST/bin" "$BUILD"/{zestwm,zwmctl}
+install -Dm755 -t "$DEST/bin" "$BUILD"/{zestwm,zestwm-watch,zwmctl}
 install -Dm644 -t "$DEST/share/zestshell/settings" "$ROOT/data/settings/zestwm.toml"
 install -Dm644 -t "$DEST/share/wayland-sessions" "$ROOT/data/wayland-sessions/zestwm.desktop"
 install -Dm644 -t "$DEST/share/xdg-desktop-portal" "$ROOT/data/xdg-desktop-portal/zestwm-portals.conf"

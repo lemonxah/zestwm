@@ -6,6 +6,7 @@ use crate::session::is_done_soon;
 use crate::shutdown::{Program, run_last};
 use crate::state::{Client, State};
 use crate::text;
+use crate::watch::{after_crash, begin};
 use crate::windows::surface_of;
 use rustix::process::{Pid, WaitOptions, waitpid};
 use smithay::reexports::wayland_server::Resource;
@@ -26,6 +27,7 @@ pub enum Last {
     Nothing,
     Run(String),
     Restart,
+    Failed(String),
 }
 
 pub fn prepare() {
@@ -64,7 +66,7 @@ fn wait_for_children() {
     }
 }
 
-pub fn before() -> Option<Arrangement> {
+fn before_a_restart() -> Option<Arrangement> {
     let file = file()?;
     let written = fs::read(&file).ok()?;
     let _ = fs::remove_file(&file);
@@ -74,10 +76,17 @@ pub fn before() -> Option<Arrangement> {
         .ok()
 }
 
+pub fn before() -> Result<Option<Arrangement>, String> {
+    let before = before_a_restart().map_or_else(after_crash, |before| Ok(Some(before)))?;
+    begin();
+    Ok(before)
+}
+
 impl Last {
     pub fn run(self) -> Result<(), String> {
         match self {
             Self::Nothing => Ok(()),
+            Self::Failed(error) => Err(error),
             Self::Run(command) => {
                 run_last(&command);
                 Ok(())

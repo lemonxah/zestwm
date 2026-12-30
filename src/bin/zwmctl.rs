@@ -61,14 +61,24 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
                                 to the other one
   dispatch focus-monitor NAME   Go to a screen
   dispatch fullscreen [WINDOW]  Fullscreen on or off
+  dispatch join-left            Put the window into a tab with the left one. Also
+                                -right, -up, -down
+  dispatch layout NAME [WORKSPACE]
+                                Layout of the tiles: split, main, centre, columns,
+                                rows, grid or scroll. Also next-layout and
+                                previous-layout
   dispatch map-device NAME SCREEN
                                 Let a pen tablet or a touch screen cover a
                                 screen, main or all, until it is removed
+  dispatch maximise [WINDOW]    Maximise on a stacked workspace, or back
+  dispatch mode NAME [WORKSPACE]
+                                Mode of a workspace: tiled, tabbed or stacked.
+                                Also turn-tabbed and turn-stacked
   dispatch move WINDOW X Y      Move a floating window
   dispatch move-left            Move the window with focus. Also -right, -up, -down
   dispatch move-to-workspace NUMBER [WINDOW]
                                 Move a window to a workspace
-  dispatch next-tab             Go to the next tab
+  dispatch next-tab             Go to the next tab. Also previous-tab
   dispatch pick-colour          Pick a colour and copy it
   dispatch put-aside [WINDOW]   Put a window aside
   dispatch resize WINDOW W H    Resize a floating window
@@ -81,6 +91,8 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   dispatch turn-tab             Put the window into a tab with the one before, or
                                 take it out
   dispatch workspace NUMBER     Go to a workspace
+  dispatch zoom NUMBER          Make the screen with the pointer larger, from 1 to
+                                16. Also zoom-in, zoom-out and zoom-off
 
   input point X Y               Put the pointer at a place
   input push X Y                Move the pointer
@@ -89,6 +101,7 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   input release BUTTON          Let go of a button
   input scroll STEPS            Turn the wheel
   input key KEYS                Strike a key, such as Super+Return
+  input hold KEYS               Hold keys, such as Super_L. let-go KEYS lets go
   input type TEXT               Type letters
   input pen near X Y            Bring a pen close to the tablet. Also move X Y
                                 [PRESSURE], down, up, press, release and away

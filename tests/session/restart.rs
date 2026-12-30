@@ -354,3 +354,38 @@ fn a_window_that_is_back_does_not_take_the_focus() {
     ask_for_focus(&mut after, &mut app, &third);
     assert_ne!(after.focused(), before);
 }
+
+#[test]
+fn modes_and_layouts_return_in_any_order() {
+    for (mode, commands) in [
+        ("layout main", vec!["turn-split", "focus-left"]),
+        ("layout columns", vec!["move-left"]),
+        ("layout scroll", vec!["focus-left"]),
+        ("mode tabbed", vec!["focus-left"]),
+        ("mode stacked", vec!["maximise"]),
+        ("mode stacked", vec!["maximise", "put-aside"]),
+        ("mode stacked", vec!["focus-left", "maximise"]),
+    ] {
+        let mut desk = Desk::new();
+        let mut app = App::new(&mut desk);
+        let mut opened = Vec::new();
+        for name in &NAMES[..3] {
+            opened.push(open(&mut desk, &mut app, name).0);
+        }
+        for command in [mode].iter().chain(&commands) {
+            ask(&mut desk, &format!("dispatch {command}")).unwrap();
+            app.settle(&mut desk);
+            for own in &opened {
+                app.redraw(&mut desk, own);
+            }
+            app.settle(&mut desk);
+        }
+        returns_in_any_order(&mut desk);
+        let spaces = ask(&mut desk, "workspaces").unwrap();
+        let mut after = restarted(&desk);
+        let returned = ask(&mut after, "workspaces").unwrap();
+        for name in ["mode", "layout"] {
+            assert_eq!(returned[0][name], spaces[0][name], "{mode} {commands:?}");
+        }
+    }
+}

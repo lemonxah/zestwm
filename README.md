@@ -7,6 +7,7 @@ It runs on the screens as a session of its own, in a window of another session, 
 | Program | Task |
 | --- | --- |
 | `zestwm` | The compositor |
+| `zestwm-watch` | Runs `zestwm` and starts it again after a crash |
 | `zwmctl` | Lists windows, screens and settings, and controls `zestwm` |
 
 `zestwm COMMAND` starts a program in the session.
@@ -14,7 +15,7 @@ It runs on the screens as a session of its own, in a window of another session, 
 ## Start
 
 - Login screen: choose `zestwm`. The package installs `share/wayland-sessions/zestwm.desktop`
-- Text console: run `zestwm`
+- Text console: run `zestwm-watch`, or `zestwm` without a restart after a crash
 - In another session: run `zestwm`. It opens a window
 
 `journalctl -b -t zestwm` shows the messages of a session that was started from the login screen. Ctrl+Alt+F1 to F12 change to another console.
@@ -59,13 +60,35 @@ just run
 
 ## Windows
 
-- Tiled: a new window splits the longer side of the window with focus. Drag the border between two windows to change their sizes
+Each workspace has one of three modes, and each mode has a shortcut and a command:
+
+| Mode | Windows | Change |
+| --- | --- | --- |
+| `tiled` | Beside each other in a layout, without title bars | |
+| `tabbed` | One window at a time, with a row of tabs above it | Super+W, and again for tiled |
+| `stacked` | Free places, one above the other, with title bars | Super+S, and again for tiled |
+
+- Tiled: Super+N and Super+Shift+N go through the layouts below. Drag the border between two windows to change their sizes
+- Tabbed: a click on a tab, the wheel above the tabs, Super+Tab, Super+Grave and Super+left or right change the window. Super+Shift+left or right moves the tab
+- Stacked: the title bar moves the window, and has buttons to put it aside, to maximise it and to close it. A double click on the bar maximises, as does Super+Shift+F. The places are kept when the workspace changes to another mode and back. Programs that draw their own title bar do not get a second one
 - Floating: dialogs and windows with a fixed size float by themselves
 - Fullscreen: one window at a time. It goes back to its place afterwards. Windows of other programs open behind it, windows of the same program in front of it
-- Tabs: Super+T puts the window with focus into the place of the window before, or takes it out again. Marks above the window show the tabs. Super+Grave or a click on a mark changes the tab. Marks need a `gap` or `outer-gap` above the window, otherwise they are drawn over its edge
+- Tabs in one place: Super+Ctrl+arrow puts the window with focus into one place with the window in that direction, and Super+T with the window before. Super+T takes it out again. The other windows stay tiled. A window that is dropped on the title bar or the tabs of another one joins it as well. A click, the wheel above the tabs, Super+Tab and Super+Grave change the tab. With `tabs = false` in `[bars]` there are small marks above the window instead of the row. Marks need a `gap` or `outer-gap` above the window, otherwise they are drawn over its edge
 - Aside: Super+Shift+Minus hides the window with focus. Super+Minus shows it, floating on the current workspace, and hides it again. With several windows aside, it shows the one that has waited longest
 
-Taskbars with `wlr-foreign-toplevel-management` list, focus, close and minimise windows. To minimise is to put aside. A maximise request is ignored.
+Taskbars with `wlr-foreign-toplevel-management` list, focus, close and minimise windows. To minimise is to put aside. They maximise windows on stacked workspaces.
+
+| Layout | Tiles |
+| --- | --- |
+| `split` | A new window splits the longer side of the window with focus |
+| `main` | One large window, the others in a column beside it |
+| `centre` | One large window in the middle, the others on both sides |
+| `columns` | All windows beside each other |
+| `rows` | All windows below each other |
+| `grid` | Rows and columns of the same size |
+| `scroll` | Wide columns in a row that is longer than the screen. The row moves to the window with focus |
+
+Super+J turns `main` and `centre` by a quarter.
 
 ## Workspaces and screens
 
@@ -76,6 +99,17 @@ Taskbars with `ext-workspace` list workspaces and change them. `wlr-randr`, `kan
 Several graphics cards can have screens. One card draws all of them. If more than one card with a screen can draw, it is the one the system started with. Another card is used from the moment a screen is connected to it, and can be added and removed while the session runs. If the first card is removed, the session ends.
 
 Bars, launchers, wallpapers and lock screens work through layer-shell and session-lock. If the lock screen crashes, the screens stay locked and black. Start a lock screen again from another console to unlock them.
+
+### Zoom
+
+Super+Ctrl+Equal, or Super and the wheel, make the screen with the pointer larger, up to 16 times. Super+Ctrl+Minus makes it smaller, and Super+Ctrl+0 shows all screens whole again. The part below the pointer stays below the pointer, and the picture follows it. Screenshots, screen sharing and the colour picker show the usual size. `zoom-wheel = false` in `[pointer]` leaves the wheel to the programs. The zoom needs an additional drawing step for each picture.
+
+### X11 programs on scaled screens
+
+X11 has no scale for each screen. `zestwm` lets X11 programs draw for the largest scale of all screens and tells them the text size (`Xft.dpi`, and `Xft/DPI`, `Gdk/WindowScalingFactor` and `Gtk/CursorThemeSize` of XSETTINGS). On screens with a smaller scale the picture is made smaller.
+
+- Programs read the text size when they start. Start them again after a change of the scale
+- Programs that ignore it are too small. `sharp = false` in `[x11]` draws all X11 programs at the usual size and enlarges them, which is less sharp
 
 ## Shortcuts
 
@@ -93,18 +127,24 @@ While `zestwm` runs in a window, Alt takes the place of Super.
 | Super+Shift+arrow | Move the window in that direction |
 | Super+1 to 9 | Go to a workspace |
 | Super+Shift+1 to 9 | Move the window to a workspace |
+| Super+W | Tabbed or tiled workspace |
+| Super+S | Stacked or tiled workspace |
+| Super+N, Super+Shift+N | Go to the next layout for tiles, or the one before |
+| Super+Shift+F | Maximise on a stacked workspace, or back |
+| Super+Ctrl+arrow | Put the window into a tab with the one in that direction |
 | Super+T | Put the window into a tab with the one before, or take it out |
-| Super+Grave | Go to the next tab |
+| Super+Grave, Super+Shift+Grave | Go to the next tab, or the one before |
+| Super+Ctrl+Equal, Minus, 0 | Make the screen larger, smaller, or show it whole |
 | Super+Shift+Minus | Put the window aside |
 | Super+Minus | Show or hide the window that was put aside |
 | Super+Escape | Take the shortcuts back from a program, or give them to it |
 | Alt+Tab | Go to the next window |
-| Super+Tab | Go to the window before |
+| Super+Tab | Go to the next tab. If the window has no tabs, go to the window before |
 | Super+J | Put two windows beside or below each other |
 | Super+left button | Move a window. A tiled window follows the pointer. The window it is dropped on is split along its longer side, and the dropped window gets the half at the pointer. Two windows that share one split change places instead. Dropped elsewhere on the same screen, it goes back to its tile |
 | Super+right button | Resize a window |
 
-The actions from Super+T to Super+Minus give way: if one of these keys has a command in `[commands]`, the command is used.
+The actions from Super+W to Super+Minus give way: if one of these keys has a command in `[commands]`, the command is used.
 
 ### Shortcuts of programs
 
@@ -211,6 +251,27 @@ windows = "grow"
 movement = true
 workspaces = "slide"
 panels = true
+wobble = false
+
+[layout]
+mode = "tiled"
+tiles = "split"
+
+[workspaces]
+2 = "main"
+3 = "stacked"
+
+[bars]
+height = 28
+active = "#12414c"
+inactive = "#0b1c20"
+text = "#e6f1f3"
+inactive-text = "#8fa5aa"
+buttons = "right"
+tabs = true
+
+[x11]
+sharp = true
 
 [panels]
 plain = "selection, hyprpicker"
@@ -233,6 +294,7 @@ acceleration = true
 natural-scroll = false
 tap = true
 swipe-fingers = 3
+zoom-wheel = true
 
 [picker]
 format = "hex"
@@ -280,6 +342,9 @@ place = [-20, -20]
 - `over-fullscreen` has the apps whose new windows open above their own fullscreen window, on its screen and floating, with commas between them. The names are the same as in `[rules]`. It is empty by default: new windows open on the screen with the pointer, and behind a fullscreen window if there is one. If the program asks for the focus for its new window, as Firefox does, the other window leaves fullscreen. Dialogs always open above their window
 - `[blur]` works behind windows and panels that are not opaque. `vibrancy` makes the blurred colours stronger, and `noise` hides steps between them. Both are in percent
 - `curve` is `smooth`, `gentle`, `overshoot` or `linear`. `windows` is `grow`, `fade` or `none`, for windows that open and close. `workspaces` is `slide`, `slide-vertical`, `fade` or `none`
+- `wobble` bends windows while they are dragged with the mouse, until they come to rest
+- `mode` in `[layout]` is the mode of new workspaces, and `tiles` their layout. `[workspaces]` has a mode or a layout for one workspace. They are used when a workspace is opened for the first time, and when they change
+- `[bars]` has the look of title bars and tabs. `buttons` is `left` or `right`. `height` is between 18 and 60
 - `plain` has the names of panels without blur and animations
 - `repeated-shortcuts` repeat while the keys are held. `locked-shortcuts` also work while the screen is locked, as do media keys
 - `speed` is between -100 and 100
@@ -306,6 +371,7 @@ Each `[[window]]` is a rule for new windows. If several rules fit, a later one r
 | `place` | Distance from the left and the top of the screen. Negative numbers count from the right and the bottom. The window floats |
 | `opacity` | 10 to 100 percent |
 | `blur` | `false`: no blur behind the window |
+| `bar` | `true`: a title bar on stacked workspaces also if the program draws its own. `false`: none |
 | `tearing` | `true` or `false`, whatever the program asks for. See `tearing` below |
 
 ### Displays
@@ -469,7 +535,7 @@ zwmctl restart list
 zwmctl restart with PID COMMAND
 ```
 
-`restart` starts the installed version of `zestwm` in place of the running one, without the login screen. All programs with a window end and are started again. Their windows return to the same screen, workspace, place and size, also floating, fullscreen and in tabs.
+`restart` starts the installed version of `zestwm` in place of the running one, without the login screen. All programs with a window end and are started again. Their windows return to the same screen, workspace, place and size, also floating, fullscreen, maximised and in tabs. The workspaces keep their modes and layouts.
 
 - Programs are not asked to close, so work that is not saved is lost
 - `restart list` shows the open windows, whether they return, and the command that is used
@@ -489,13 +555,26 @@ zwmctl restart with PID COMMAND
 "Super+Shift+R" = 'zestshell confirm --yes Restart --no Cancel "Restart zestwm?" && zwmctl restart'
 ```
 
+### Crash
+
+The entry of the login screen starts `zestwm-watch`, which runs `zestwm` and starts it again when it crashes.
+
+- All programs end when `zestwm` crashes, so work that is not saved is lost. Their windows return as after `zwmctl restart`, under the same conditions
+- After a second crash within a minute, the session starts without the windows. After a third one it ends
+- A session that was locked is not started again, so that a crash does not unlock it
+- It does not notice when `zestwm` hangs without ending
+- Signals to end (HUP, INT, QUIT, TERM) and errors at the start are not crashes
+- `journalctl -b -t zestwm` has the reason
+
 ## Limits
 
 - HDR is for Wayland programs with `color-management-v1`. X11 programs have none
 - Screenshots, screen sharing and the colour picker show HDR programs without HDR, and no gamma ramps
 - While HDR or a colour profile is on, the graphics card does not draw the pointer
 - Programs that send colours of another space without `color-management-v1` are treated as sRGB
-- Dials of pen tablets do nothing. With several pen tablets, a program can be told the wrong one for the buttons
+- With several pen tablets, a program can be told the wrong one for the buttons
+- Titles in bars are drawn letter by letter: no ligatures, no joined scripts such as Arabic, and no colour emoji
+- GTK 4 programs that run on X11 show an empty strip beside their window
 - In a window of another session, the pointer cannot turn further than the edge of the window in games
 
 ## Tests

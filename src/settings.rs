@@ -1,11 +1,12 @@
 use crate::binds::Action;
 use crate::config::{
-    self, ANGLES, BLUR_PASSES, BLUR_SIZES, BORDERS, Change, Config, DELAYS, FALLOFFS, FINGERS,
-    GAPS, NOISES, OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS, SHADOW_RANGES, SPEEDS,
-    Switching,
+    self, ANGLES, BAR_HEIGHTS, BLUR_PASSES, BLUR_SIZES, BORDERS, Change, Config, DELAYS, FALLOFFS,
+    FINGERS, GAPS, NOISES, OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS, SHADOW_RANGES,
+    SPEEDS, Side, Switching,
 };
 use crate::devices;
 use crate::displays::{self, Shared};
+use crate::layouts::{Layout, Way};
 use crate::motion::Curve;
 use crate::picker::{Format, SIZES, ZOOMS};
 use crate::portal::{self, Portal};
@@ -25,6 +26,7 @@ use zestshell_settings_protocol::{
 };
 
 const SETTINGS: &str = "zestshell-settings";
+const WORKSPACES: &str = "workspaces.";
 const NAME: &str = "org.zest.Wm";
 const COMMANDS: Listed = Listed {
     table: "commands.",
@@ -96,7 +98,7 @@ impl Listed {
 
 pub(crate) fn is_listed(id: &str) -> bool {
     LISTS.iter().any(|list| id.starts_with(list.table))
-        || [devices::ID, rules::TABLE]
+        || [devices::ID, rules::TABLE, WORKSPACES]
             .iter()
             .any(|table| id.starts_with(table))
 }
@@ -244,6 +246,13 @@ fn windows(config: &Config) -> Page {
         ),
         Field::text("terminal", "Terminal", &config.terminal, "")
             .help("Empty uses $TERMINAL, or zestterm."),
+        Field::toggle(
+            "x11.sharp",
+            "Sharp X11 programs on scaled screens",
+            config.x11.sharp,
+            config::X11::default().sharp,
+        )
+        .help("X11 programs draw with all pixels and choose their own size. Turn it off if a program is too small: it is then enlarged and less sharp."),
     ];
     let groups = vec![
         Group::new("Gaps", layout),
@@ -253,6 +262,90 @@ fn windows(config: &Config) -> Page {
         Group::new("Use", use_of),
     ];
     Page::new("Windows", groups)
+}
+
+fn layouts(config: &Config) -> Page {
+    let (own, usual) = (&config.layout, config::Layouts::default());
+    let modes = || Way::ALL.map(|(_, name, label)| Choice::new(name, label));
+    let tiles = || Layout::ALL.map(|(_, name, label)| Choice::new(name, label));
+    let start = vec![
+        Field::choice(
+            "layout.mode",
+            "Mode",
+            own.mode.name(),
+            usual.mode.name(),
+            modes().into(),
+        ),
+        Field::choice(
+            "layout.tiles",
+            "Layout for tiles",
+            own.tiles.name(),
+            usual.tiles.name(),
+            tiles().into(),
+        ),
+    ];
+    let spaces = (1..=9).map(|number| {
+        let own = config.workspaces.get(&number.to_string());
+        let own = own.map_or("", String::as_str);
+        let both = tiles().into_iter().chain(modes().into_iter().skip(1));
+        let options = [Choice::new("", "As above")].into_iter().chain(both);
+        Field::choice(
+            &format!("{WORKSPACES}{number}"),
+            &format!("Workspace {number}"),
+            own,
+            "",
+            options.collect(),
+        )
+    });
+    let (own, usual) = (&config.bars, config::Bars::default());
+    let bars = vec![
+        number(
+            "bars.height",
+            "Height",
+            (own.height, usual.height),
+            range(BAR_HEIGHTS, 1),
+        )
+        .unit("px"),
+        Field::choice(
+            "bars.buttons",
+            "Side of the buttons",
+            own.buttons.name(),
+            usual.buttons.name(),
+            Side::ALL
+                .map(|(_, name, label)| Choice::new(name, label))
+                .into(),
+        ),
+        Field::toggle(
+            "bars.tabs",
+            "Titles above tiles with tabs",
+            own.tabs,
+            usual.tabs,
+        )
+        .help("Off shows small marks above the window."),
+        colour("bars.active", "Bar with focus", &own.active, &usual.active),
+        colour(
+            "bars.inactive",
+            "Bar without focus",
+            &own.inactive,
+            &usual.inactive,
+        ),
+        colour("bars.text", "Text with focus", &own.text, &usual.text),
+        colour(
+            "bars.inactive-text",
+            "Text without focus",
+            &own.inactive_text,
+            &usual.inactive_text,
+        ),
+    ];
+    let groups = vec![
+        Group::new("All workspaces", start)
+            .note("What a workspace starts with. Shortcuts change it until the session ends."),
+        Group::new("Single workspaces", spaces.collect()),
+        Group::new("Title bars", bars).note(
+            "In stacked mode for programs that do not draw their own, and in tabbed mode. A window rule decides for a single program.",
+        ),
+    ];
+    Page::new("Layout", groups)
 }
 
 fn gradient(config: &Config) -> Vec<Field> {
@@ -448,6 +541,12 @@ fn animations(config: &Config) -> Page {
             own.panels,
             usual.panels,
         ),
+        Field::toggle(
+            "animations.wobble",
+            "Windows wobble while they are dragged",
+            own.wobble,
+            usual.wobble,
+        ),
     ];
     Page::new(
         "Animations",
@@ -554,6 +653,12 @@ fn pointer(config: &Config) -> Page {
             range(FINGERS, 1),
         )
         .help("Swipe left or right on a touchpad with this many fingers. 0 leaves swipes to the programs."),
+        Field::toggle(
+            "pointer.zoom-wheel",
+            "Super and the wheel zoom the screen",
+            own.zoom_wheel,
+            usual.zoom_wheel,
+        ),
     ];
     Page::new("Mouse", vec![Group::new("", fields)])
 }
@@ -642,6 +747,7 @@ fn pages(config: &Config, shared: &Shared, registered: &Registered) -> Vec<Page>
     let others = [
         shortcuts(config, registered),
         windows(config),
+        layouts(config),
         effects(config),
         animations(config),
         keyboard(config),
@@ -1179,6 +1285,7 @@ mod tests {
         let usual = [
             "Shortcuts",
             "Windows",
+            "Layout",
             "Effects",
             "Animations",
             "Keyboard",

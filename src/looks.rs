@@ -1,3 +1,4 @@
+use crate::bars::Bar;
 use crate::config::{Animations, Opening, Switching};
 use crate::monitors::{Monitor, Name};
 use crate::motion::{Curve, Mix, Moving};
@@ -5,6 +6,7 @@ use crate::render::paint_picture;
 use crate::state::State;
 use crate::tree::Area;
 use crate::windows::{Pane, surface_of};
+use crate::wobble::Wobble;
 use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::gles::GlesTexture;
 use smithay::backend::renderer::utils::with_renderer_surface_state;
@@ -41,6 +43,8 @@ pub(crate) struct Look {
     pub border: Id,
     pub shadow: Id,
     pub halo: Id,
+    pub bar: Id,
+    pub wobble: Option<Wobble>,
     is_new: bool,
     is_landing: bool,
     picture: Option<GlesTexture>,
@@ -71,6 +75,8 @@ pub(crate) struct Ghost {
     pub border: Id,
     pub shadow: Id,
     pub halo: Id,
+    pub title: Id,
+    pub bar: Option<Bar>,
     pub texture: GlesTexture,
     pub place: Spot,
     pub opacity: f64,
@@ -101,7 +107,7 @@ pub(crate) struct Stance {
 }
 
 impl Pace {
-    fn of(animations: &Animations) -> Self {
+    pub(crate) fn of(animations: &Animations) -> Self {
         let speed = if animations.enabled {
             f64::from(animations.speed) / 100.0
         } else {
@@ -121,7 +127,7 @@ impl Pace {
         }
     }
 
-    fn start<T: Mix>(self, from: T, to: T, now: Duration, usual: u32) -> Moving<T> {
+    pub(crate) fn start<T: Mix>(self, from: T, to: T, now: Duration, usual: u32) -> Moving<T> {
         Moving::between(from, to, now, self.length(usual), self.curve)
     }
 
@@ -142,6 +148,8 @@ impl Look {
             border: Id::new(),
             shadow: Id::new(),
             halo: Id::new(),
+            bar: Id::new(),
+            wobble: None,
             is_new: true,
             is_landing: false,
             picture: None,
@@ -175,6 +183,7 @@ impl Look {
             || self.ring.is_moving(now)
             || self.glow.is_moving(now)
             || self.opacity.is_moving(now)
+            || self.wobble.as_ref().is_some_and(|wobble| !wobble.is_flat())
     }
 }
 
@@ -218,10 +227,14 @@ impl Pane {
     pub(crate) fn drawn_size(&self) -> Size<i32, Logical> {
         let content = self.window.geometry().size;
         match self.window.underlying_surface() {
-            WindowSurface::Wayland(toplevel) if self.is_tiled() || self.is_fullscreen => toplevel
-                .with_committed_state(|state| state.and_then(|state| state.size))
-                .filter(|size| !size.is_empty())
-                .unwrap_or(content),
+            WindowSurface::Wayland(toplevel)
+                if self.is_tiled() || self.is_fullscreen || self.fills_the_screen() =>
+            {
+                toplevel
+                    .with_committed_state(|state| state.and_then(|state| state.size))
+                    .filter(|size| !size.is_empty())
+                    .unwrap_or(content)
+            }
             WindowSurface::Wayland(_) => content,
             WindowSurface::X11(_) => surface_of(&self.window)
                 .and_then(|surface| {
@@ -358,6 +371,9 @@ impl State {
         } else if pane.is_tiled() && self.is_above_tiles(pane) {
             area = pane.look.place.at(self.moment).to_i32_round();
         }
+        if let Some(wobble) = &pane.look.wobble {
+            area = wobble.reach(area);
+        }
         area
     }
 
@@ -370,6 +386,7 @@ impl State {
                     && (self.monitor_of(pane.space).name == monitor.name
                         || self.drawn_area(pane).overlaps(monitor.area))
             })
+            || monitor.zoom.is_moving(now)
             || self.ghosts.iter().any(|ghost| ghost.on == monitor.name)
             || self.panel_looks.iter().any(|look| {
                 look.opening.is_moving(now)
@@ -388,6 +405,7 @@ impl State {
         for monitor in &mut self.monitors {
             monitor.switch.take_if(|switch| !switch.part.is_moving(now));
         }
+        self.step_wobbles();
     }
 
     fn leaves_windows(&self) -> bool {
@@ -423,6 +441,7 @@ impl State {
         let fading = Pace::of(animations).start(1.0, 0.0, now, CLOSING);
         let grows = animations.windows == Opening::Grow;
         let carried = self.pane(window).and_then(|pane| self.carried(pane));
+        let bar = self.pane(window).and_then(|pane| self.look_of_bar(pane));
         let Some(pane) = self.pane_mut(window) else {
             return;
         };
@@ -448,6 +467,8 @@ impl State {
             border: Id::new(),
             shadow: Id::new(),
             halo: Id::new(),
+            title: Id::new(),
+            bar,
             texture,
             place,
             opacity: if is_fullscreen { 1.0 } else { opacity },
@@ -522,6 +543,8 @@ impl State {
             border: Id::new(),
             shadow: Id::new(),
             halo: Id::new(),
+            title: Id::new(),
+            bar: None,
             texture,
             place,
             opacity: 1.0,

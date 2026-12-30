@@ -240,8 +240,7 @@ impl State {
     }
 
     pub(crate) fn turn_wheel(&mut self, steps: f64, time: InputTime) {
-        if self.picker.is_some() {
-            self.zoom_lens(-steps);
+        if self.takes_wheel(steps) {
             return;
         }
         #[allow(clippy::cast_possible_truncation)]

@@ -32,6 +32,7 @@ pub(crate) struct Effects {
     border: GlesPixelProgram,
     shadow: GlesPixelProgram,
     finish: GlesTexProgram,
+    wobble: GlesTexProgram,
     passes: Option<Passes>,
 }
 
@@ -85,13 +86,42 @@ pub(crate) struct Shaded {
     pub alpha: f32,
 }
 
+#[derive(Clone)]
+pub(crate) struct Piece {
+    pub texture: GlesTexture,
+    pub area: Rectangle<i32, Physical>,
+    pub alpha: f32,
+}
+
+pub(crate) struct Strip {
+    pub effects: Rc<Effects>,
+    pub id: Id,
+    pub pieces: Vec<Piece>,
+    pub area: Rectangle<i32, Physical>,
+    pub shape: Shape,
+    pub haze: Option<Haze>,
+    pub alpha: f32,
+}
+
 pub(crate) struct Snapshot {
     pub effects: Rc<Effects>,
     pub id: Id,
     pub texture: GlesTexture,
+    pub area: Rectangle<i32, Physical>,
     pub shape: Shape,
     pub haze: Option<Haze>,
     pub alpha: f32,
+}
+
+pub(crate) struct Cloth {
+    pub effects: Rc<Effects>,
+    pub id: Id,
+    pub drawn: usize,
+    pub texture: GlesTexture,
+    pub rest: Place,
+    pub cloth: Place,
+    pub pulls: [[f64; 2]; 16],
+    pub haze: Option<Haze>,
 }
 
 fn uniform(name: &'static str, value: UniformValue) -> Uniform<'static> {
@@ -162,6 +192,17 @@ impl Effects {
             ("has_profile", UniformType::_1f),
             ("is_hdr", UniformType::_1f),
         ]);
+        let wobble = named(&[
+            ("behind", UniformType::_1i),
+            ("place", UniformType::Matrix3x3),
+            ("rest", UniformType::_4f),
+            ("cloth", UniformType::_4f),
+            ("across", UniformType::Matrix4x4),
+            ("down", UniformType::Matrix4x4),
+            ("behind_area", UniformType::_4f),
+            ("behind_from", UniformType::_1f),
+            ("presence", UniformType::_1f),
+        ]);
         let whole = |source: &str| format!("{TEXTURE_START}{source}");
         let is_new = |renderer: &GlesRenderer| {
             let known = renderer.capabilities();
@@ -188,6 +229,10 @@ impl Effects {
             finish: renderer.compile_custom_texture_shader(
                 whole(include_str!("shaders/finish.frag")),
                 &finish,
+            )?,
+            wobble: renderer.compile_custom_texture_shader(
+                whole(include_str!("shaders/wobble.frag")),
+                &wobble,
             )?,
             passes,
         })
@@ -246,6 +291,7 @@ impl Effects {
         &self,
         frame: &mut GlesFrame<'_, '_>,
         texture: &GlesTexture,
+        from: Rectangle<f64, Buffer>,
         to: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         colours: Colours<'_>,
@@ -268,7 +314,7 @@ impl Effects {
         attach_smooth(frame, ffi::TEXTURE2, profile)?;
         let drawn = frame.render_texture_from_to(
             texture,
-            Rectangle::from_size(texture.size().to_f64()),
+            from,
             to,
             damage,
             &[Rectangle::from_size(to.size)],
@@ -698,6 +744,221 @@ impl RenderElement<GlesRenderer> for Shaded {
     }
 }
 
+impl Element for Strip {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn current_commit(&self) -> CommitCounter {
+        let mut all = DefaultHasher::new();
+        for piece in &self.pieces {
+            let Rectangle { loc, size } = piece.area;
+            piece.texture.tex_id().hash(&mut all);
+            [loc.x, loc.y, size.w, size.h].hash(&mut all);
+            piece.alpha.to_bits().hash(&mut all);
+        }
+        let Place { loc, size } = self.shape.area;
+        for number in [loc.x, loc.y, size.w, size.h, self.shape.radius] {
+            number.to_bits().hash(&mut all);
+        }
+        CommitCounter::from(all.finish() as usize)
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        let size = self.area.size.to_f64();
+        Rectangle::from_size((size.w, size.h).into())
+    }
+
+    fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.area
+    }
+
+    fn opaque_regions(&self, _: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        let is_opaque = self.alpha >= 1.0
+            && self
+                .pieces
+                .first()
+                .is_some_and(|piece| piece.area == self.area && piece.alpha >= 1.0);
+        let bands = is_opaque.then(|| self.shape.opaque(self.area));
+        let bands = bands.into_iter().flatten().map(|mut band| {
+            band.loc -= self.area.loc;
+            band
+        });
+        bands.collect()
+    }
+
+    fn alpha(&self) -> f32 {
+        self.alpha
+    }
+
+    fn is_framebuffer_effect(&self) -> bool {
+        self.haze.is_some()
+    }
+}
+
+impl RenderElement<GlesRenderer> for Strip {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        _: Rectangle<f64, Buffer>,
+        to: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        _: &[Rectangle<i32, Physical>],
+        cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        let behind = below(cache).filter(|_| self.haze.is_some());
+        let mut haze = self.haze.filter(|_| behind.is_some());
+        let raster = Raster::of(frame);
+        let by = to.loc - self.area.loc;
+        attach(frame, behind)?;
+        let mut drawn = Ok(());
+        for piece in &self.pieces {
+            let mut area = piece.area;
+            area.loc += by;
+            let hit: Vec<Rectangle<i32, Physical>> = damage
+                .iter()
+                .filter_map(|one| {
+                    let mut one = *one;
+                    one.loc += to.loc;
+                    let mut hit = one.intersection(area)?;
+                    hit.loc -= area.loc;
+                    Some(hit)
+                })
+                .collect();
+            let uniforms = surface_uniforms(&raster, &self.shape, None, haze.take(), to);
+            if hit.is_empty() || drawn.is_err() {
+                continue;
+            }
+            drawn = frame.render_texture_from_to(
+                &piece.texture,
+                Rectangle::from_size(piece.texture.size().to_f64()),
+                area,
+                &hit,
+                &[],
+                Transform::Normal,
+                self.alpha * piece.alpha,
+                Some(&self.effects.surface),
+                &uniforms,
+            );
+        }
+        attach(frame, None)?;
+        drawn
+    }
+
+    fn capture_framebuffer(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        _: Rectangle<f64, Buffer>,
+        to: Rectangle<i32, Physical>,
+        cache: &UserDataMap,
+    ) -> Result<(), GlesError> {
+        self.effects.capture(frame, self.haze, to, cache)
+    }
+}
+
+impl Cloth {
+    fn bounds(&self) -> Place {
+        let edge = |side: usize, choose: fn(f64, f64) -> f64| {
+            let pulls = self.pulls.iter().map(|pull| pull[side]);
+            pulls.fold(0.0, choose)
+        };
+        let low = Point::from((edge(0, f64::min), edge(1, f64::min)));
+        let high = Point::from((edge(0, f64::max), edge(1, f64::max)));
+        let start = self.cloth.loc + low;
+        let end = self.cloth.loc + self.cloth.size.to_point() + high;
+        Place::new(start, (end - start).to_size())
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn matrix(&self, side: usize) -> UniformValue {
+        UniformValue::Matrix4x4 {
+            matrices: vec![std::array::from_fn(|at| {
+                let (column, row) = (at / 4, at % 4);
+                self.pulls[row * 4 + column][side] as f32
+            })],
+            transpose: false,
+        }
+    }
+}
+
+impl Element for Cloth {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+
+    fn current_commit(&self) -> CommitCounter {
+        CommitCounter::from(self.drawn)
+    }
+
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        Rectangle::from_size(self.texture.size().to_f64())
+    }
+
+    fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.bounds().to_i32_up()
+    }
+
+    fn is_framebuffer_effect(&self) -> bool {
+        self.haze.is_some()
+    }
+}
+
+impl RenderElement<GlesRenderer> for Cloth {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        from: Rectangle<f64, Buffer>,
+        to: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        _: &[Rectangle<i32, Physical>],
+        cache: Option<&UserDataMap>,
+    ) -> Result<(), GlesError> {
+        let behind = below(cache).filter(|_| self.haze.is_some());
+        let raster = Raster::of(frame);
+        let haze = self.haze.filter(|_| behind.is_some());
+        let (behind_from, presence) =
+            haze.map_or((NOTHING_BEHIND, 1.0), |haze| (haze.from, haze.presence));
+        let by = (to.loc - self.geometry(1.0.into()).loc).to_f64();
+        let moved = |area: Place| four(Place::new(area.loc + by, area.size));
+        let uniforms = [
+            uniform("behind", UniformValue::_1i(1)),
+            uniform("place", matrix(raster.back())),
+            uniform("rest", moved(self.rest)),
+            uniform("cloth", moved(self.cloth)),
+            uniform("across", self.matrix(0)),
+            uniform("down", self.matrix(1)),
+            uniform("behind_area", four(raster.area(to).to_f64())),
+            uniform("behind_from", UniformValue::_1f(behind_from)),
+            uniform("presence", UniformValue::_1f(presence)),
+        ];
+        attach(frame, behind)?;
+        let drawn = frame.render_texture_from_to(
+            &self.texture,
+            from,
+            to,
+            damage,
+            &[],
+            Transform::Normal,
+            1.0,
+            Some(&self.effects.wobble),
+            &uniforms,
+        );
+        attach(frame, None)?;
+        drawn
+    }
+
+    fn capture_framebuffer(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        _: Rectangle<f64, Buffer>,
+        to: Rectangle<i32, Physical>,
+        cache: &UserDataMap,
+    ) -> Result<(), GlesError> {
+        self.effects.capture(frame, self.haze, to, cache)
+    }
+}
+
 impl Element for Snapshot {
     fn id(&self) -> &Id {
         &self.id
@@ -712,7 +973,7 @@ impl Element for Snapshot {
     }
 
     fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
-        Shaped::rounded(self.shape.area)
+        self.area
     }
 
     fn alpha(&self) -> f32 {

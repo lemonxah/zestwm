@@ -17,6 +17,10 @@ use wayland_client::protocol::wl_shm::{Format, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
+use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1;
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1;
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -74,6 +78,22 @@ impl Window {
         window
     }
 
+    pub fn wants_bar(&mut self) {
+        let own = self.queue.handle();
+        let manager: ZxdgDecorationManagerV1 = self.globals.bind(&own, 1..=1, ()).unwrap();
+        manager.get_toplevel_decoration(&self.toplevel, &own, ());
+        self.settle();
+    }
+
+    pub fn ask_large(&mut self, is_large: bool) {
+        if is_large {
+            self.toplevel.set_maximized();
+        } else {
+            self.toplevel.unset_maximized();
+        }
+        self.settle();
+    }
+
     pub fn settle(&mut self) {
         for _ in 0..3 {
             self.queue.roundtrip(&mut self.seen).unwrap();
@@ -99,6 +119,13 @@ impl Window {
             size => size,
         };
         self.fill(&self.surface, size, self.colour);
+    }
+
+    pub fn lock(&mut self) {
+        let own = self.queue.handle();
+        let locks: ExtSessionLockManagerV1 = self.globals.bind(&own, 1..=1, ()).unwrap();
+        locks.lock(&own, ());
+        self.settle();
     }
 
     pub fn carry(&mut self, colour: [u8; 3]) {
@@ -232,6 +259,10 @@ impl Dispatch<WlRegistry, GlobalListContents> for Seen {
     }
 }
 
+delegate_noop!(Seen: ignore ExtSessionLockManagerV1);
+delegate_noop!(Seen: ignore ExtSessionLockV1);
+delegate_noop!(Seen: ignore ZxdgDecorationManagerV1);
+delegate_noop!(Seen: ignore ZxdgToplevelDecorationV1);
 delegate_noop!(Seen: ignore WlCompositor);
 delegate_noop!(Seen: ignore WlDataDeviceManager);
 delegate_noop!(Seen: ignore WlDataDevice);

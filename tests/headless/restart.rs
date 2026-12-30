@@ -4,8 +4,10 @@ use crate::{ORANGE, PLAIN, TEAL};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::process::Command;
 
 const LOOK: &str = "ZESTWM_TEST_WINDOW";
+const HELPER: &str = "sleep 47.25";
 
 #[test]
 #[ignore = "a program with a window for the other test"]
@@ -41,7 +43,11 @@ fn window(session: &Session, class: &str) -> Option<Value> {
 }
 
 fn children(session: &Session) -> BTreeSet<String> {
-    let folder = format!("/proc/{}/task", session.id());
+    children_of(session.id())
+}
+
+fn children_of(id: u32) -> BTreeSet<String> {
+    let folder = format!("/proc/{id}/task");
     let tasks = std::fs::read_dir(folder).unwrap().flatten();
     let texts = tasks.filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok());
     let texts: Vec<String> = texts.collect();
@@ -134,4 +140,155 @@ fn a_restart_keeps_the_process_and_puts_the_windows_back() {
     let left = left.flatten().map(|file| file.path());
     let left = left.filter(|file| file.extension().is_some_and(|kind| kind == "restart"));
     assert_eq!(left.count(), 0);
+}
+
+fn watched_program(session: &Session) -> Option<u32> {
+    let children = children_of(session.id());
+    children.first().and_then(|id| id.parse().ok())
+}
+
+fn kill(session: &Session) -> u32 {
+    let id = watched_program(session).unwrap();
+    let mut kill = Command::new("kill");
+    let ended = kill.args(["-KILL", &id.to_string()]).status();
+    assert!(ended.unwrap().success());
+    id
+}
+
+fn crash(session: &Session) {
+    let id = kill(session);
+    until("another process", || {
+        let next = watched_program(session)?;
+        (next != id && session.try_ask(&["version"]).is_ok()).then_some(())
+    });
+}
+
+fn kept(session: &Session) -> Option<Value> {
+    let file = format!("zestwm/{}.kept", session.id());
+    serde_json::from_slice(&std::fs::read(session.folder.join(file)).ok()?).ok()
+}
+
+fn watched_with_a_window(startup: &str) -> Option<(Session, Value)> {
+    let config = format!("{PLAIN}[startup]\nhelper = \"{startup}\"\n");
+    let session = Session::start_watched(&["800x600"], &config)?;
+    let orange = program("orange", ORANGE);
+    session.ask(&format!("dispatch exec {orange}"));
+    let opened = until("the window", || window(&session, "orange"));
+    session.ask(&format!("restart with {} {orange}", opened["pid"]));
+    session.ask(&format!("dispatch float {}", opened["id"]));
+    session.ask(&format!("dispatch move {} 120 80", opened["id"]));
+    session.ask(&format!("dispatch exec exec {HELPER} > /dev/null 2>&1"));
+    until("a kept window with its place", || {
+        let kept = kept(&session)?;
+        let is_there = kept["Open"]["places"][0]["floating"][0] == 120;
+        let has_programs = kept["Open"]["left"].as_array()?.len() >= 2;
+        (is_there && has_programs).then_some(())
+    });
+    let opened = window(&session, "orange").unwrap();
+    Some((session, opened))
+}
+
+#[test]
+fn the_windows_return_after_the_first_crash_only() {
+    let Some((mut session, before)) = watched_with_a_window("true") else {
+        return;
+    };
+    let helper = until("the helper", || {
+        let own = watched_program(&session)?;
+        let mut children = children_of(own).into_iter();
+        children.find(|id| {
+            let line = std::fs::read(format!("/proc/{id}/cmdline")).unwrap_or_default();
+            String::from_utf8_lossy(&line)
+                .replace('\0', " ")
+                .starts_with(HELPER)
+        })
+    });
+    crash(&session);
+    let after = until("the window after the crash", || window(&session, "orange"));
+    assert_ne!(before["pid"], after["pid"]);
+    for name in ["x", "y", "width", "height", "floating", "workspace"] {
+        assert_eq!(before[name], after[name], "{name}");
+    }
+    let is_gone = !std::path::Path::new(&format!("/proc/{helper}")).exists();
+    assert!(is_gone, "the program of the crashed session still runs");
+    until("the next kept window", || {
+        (kept(&session)?["Open"]["places"].as_array()?.len() == 1).then_some(())
+    });
+    crash(&session);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(window(&session, "orange").is_none());
+    kill(&session);
+    assert!(!session.ends());
+    let told = session.messages();
+    assert!(told.contains("crashed 3 times in a row"), "{told}");
+}
+
+#[test]
+fn a_session_without_windows_comes_back() {
+    let Some(session) = Session::start_watched(&["800x600"], PLAIN) else {
+        return;
+    };
+    assert!(kept(&session).is_some());
+    crash(&session);
+    let found = until("the screens", || {
+        let kept = kept(&session)?;
+        (!kept["Open"]["screens"].as_array()?.is_empty()).then_some(kept)
+    });
+    assert_eq!(found["Open"]["screens"][0][0], "HEADLESS-1");
+    crash(&session);
+}
+
+#[test]
+fn a_session_that_ends_does_not_come_back() {
+    let Some((mut session, _)) = watched_with_a_window("true") else {
+        return;
+    };
+    session.ask("dispatch exit");
+    assert!(session.ends(), "{}", session.messages());
+    assert!(kept(&session).is_none());
+}
+
+#[test]
+fn a_restart_goes_on_below_the_watching_program() {
+    let Some((session, before)) = watched_with_a_window("true") else {
+        return;
+    };
+    let id = watched_program(&session).unwrap();
+    session.ask("restart");
+    until("the window after the restart", || {
+        let after = window(&session, "orange")?;
+        (after["pid"] != before["pid"]).then_some(())
+    });
+    assert_eq!(watched_program(&session), Some(id));
+    crash(&session);
+    until("the window after the crash", || window(&session, "orange"));
+}
+
+#[test]
+fn zestwm_ends_with_the_watching_program() {
+    let Some((session, _)) = watched_with_a_window("true") else {
+        return;
+    };
+    let id = watched_program(&session).unwrap();
+    let ended = Command::new("kill").arg(session.id().to_string()).status();
+    assert!(ended.unwrap().success());
+    until("the end of zestwm", || {
+        let about = std::fs::read_to_string(format!("/proc/{id}/stat")).unwrap_or_default();
+        (about.is_empty() || about.contains(") Z ")).then_some(())
+    });
+}
+
+#[test]
+fn a_locked_session_does_not_come_back_unlocked() {
+    let Some((mut session, _)) = watched_with_a_window("true") else {
+        return;
+    };
+    let mut window = Window::open(&session.folder, &session.display, TEAL);
+    window.lock();
+    assert_eq!(session.ask("locked")["locked"], true);
+    assert_eq!(kept(&session).unwrap(), "Locked");
+    kill(&session);
+    assert!(!session.ends());
+    let told = session.messages();
+    assert!(told.contains("the screen was locked"), "{told}");
 }

@@ -62,6 +62,7 @@ rm -r %{buildroot}%{_docdir}/zestwm
 %license LICENSE
 %doc README.md
 %{_bindir}/zestwm
+%{_bindir}/zestwm-watch
 %{_bindir}/zwmctl
 %dir %{_datadir}/zestshell
 %dir %{_datadir}/zestshell/settings

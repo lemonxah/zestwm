@@ -22,7 +22,7 @@ pub enum Split {
 }
 
 impl Split {
-    fn fitting(area: Area) -> Self {
+    pub(crate) fn fitting(area: Area) -> Self {
         if area.size.w >= area.size.h {
             Self::SideBySide
         } else {
@@ -30,7 +30,7 @@ impl Split {
         }
     }
 
-    fn other(self) -> Self {
+    pub(crate) fn other(self) -> Self {
         match self {
             Self::SideBySide => Self::Stacked,
             Self::Stacked => Self::SideBySide,
@@ -44,7 +44,7 @@ impl Split {
         }
     }
 
-    fn length(self, area: Area) -> i32 {
+    pub(crate) fn length(self, area: Area) -> i32 {
         match self {
             Self::SideBySide => area.size.w,
             Self::Stacked => area.size.h,
@@ -322,6 +322,14 @@ impl<T: Clone + PartialEq> Tree<T> {
         }
     }
 
+    pub fn items(&self) -> Vec<T> {
+        self.root.as_ref().map(Node::leaves).unwrap_or_default()
+    }
+
+    pub fn has(&self, item: &T) -> bool {
+        self.items().contains(item)
+    }
+
     pub fn swap(&mut self, one: &T, other: &T) {
         if let Some(root) = &mut self.root {
             root.exchange(one, other);
@@ -347,6 +355,15 @@ impl<T: Clone + PartialEq> Tree<T> {
             let split = Split::fitting(*own);
             root.divide(target, item, split);
             if split.is_in_first_half(at, *own) {
+                root.exchange(item, target);
+            }
+        }
+    }
+
+    pub(crate) fn put_beside(&mut self, item: &T, target: &T, split: Split, is_first: bool) {
+        if let Some(root) = &mut self.root {
+            root.divide(target, item, split);
+            if is_first {
                 root.exchange(item, target);
             }
         }

@@ -31,6 +31,12 @@ fn parent_of(id: u32) -> Option<u32> {
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
+pub(crate) fn started_at(id: u32) -> Option<u64> {
+    let about = fs::read_to_string(format!("/proc/{id}/stat")).ok()?;
+    let (_, rest) = about.rsplit_once(')')?;
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
 pub(crate) fn line_of(id: u32) -> Vec<u32> {
     let own = std::process::id();
     std::iter::successors(Some(id), |id| parent_of(*id))

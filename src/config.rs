@@ -1,5 +1,6 @@
 use crate::binds::{Action, Keys, Shortcut};
 use crate::displays::Displays;
+use crate::layouts::{Layout, Way};
 use crate::motion::Curve;
 use crate::picker::{Format, SIZES, ZOOMS};
 use crate::player::keys_in;
@@ -28,6 +29,7 @@ pub const DELAYS: (i32, i32) = (100, 2000);
 pub const RATES: (i32, i32) = (1, 100);
 pub const SPEEDS: (i32, i32) = (-100, 100);
 pub const FINGERS: (i32, i32) = (0, 5);
+pub const BAR_HEIGHTS: (i32, i32) = (18, 60);
 const DISPLAYS: &str = "displays";
 const WINDOWS: &str = "window";
 
@@ -52,6 +54,10 @@ pub struct Config {
     pub app_shortcuts: BTreeMap<String, String>,
     pub startup: BTreeMap<String, String>,
     pub rules: BTreeMap<String, u32>,
+    pub layout: Layouts,
+    pub workspaces: BTreeMap<String, String>,
+    pub bars: Bars,
+    pub x11: X11,
     pub window: Vec<Rule>,
     pub devices: BTreeMap<String, String>,
     pub pads: BTreeMap<String, String>,
@@ -73,6 +79,33 @@ pub struct Windows {
     pub focus_follows_mouse: bool,
     pub resize_on_border: bool,
     pub over_fullscreen: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Layouts {
+    pub mode: Way,
+    pub tiles: Layout,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Side {
+    Left,
+    #[default]
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Bars {
+    pub height: i32,
+    pub active: String,
+    pub inactive: String,
+    pub text: String,
+    pub inactive_text: String,
+    pub buttons: Side,
+    pub tabs: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -144,6 +177,7 @@ pub struct Animations {
     pub movement: bool,
     pub workspaces: Switching,
     pub panels: bool,
+    pub wobble: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -184,6 +218,19 @@ pub struct Pointer {
     pub tap: bool,
     pub left_handed: bool,
     pub swipe_fingers: i32,
+    pub zoom_wheel: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct X11 {
+    pub sharp: bool,
+}
+
+impl Default for X11 {
+    fn default() -> Self {
+        Self { sharp: true }
+    }
 }
 
 impl Default for Pointer {
@@ -196,6 +243,7 @@ impl Default for Pointer {
             tap: true,
             left_handed: false,
             swipe_fingers: 3,
+            zoom_wheel: true,
         }
     }
 }
@@ -224,6 +272,20 @@ impl Default for Windows {
             focus_follows_mouse: true,
             resize_on_border: true,
             over_fullscreen: String::new(),
+        }
+    }
+}
+
+impl Default for Bars {
+    fn default() -> Self {
+        Self {
+            height: 28,
+            active: "#12414c".into(),
+            inactive: "#0b1c20".into(),
+            text: "#e6f1f3".into(),
+            inactive_text: "#8fa5aa".into(),
+            buttons: Side::default(),
+            tabs: true,
         }
     }
 }
@@ -286,6 +348,7 @@ impl Default for Animations {
             movement: true,
             workspaces: Switching::default(),
             panels: true,
+            wobble: false,
         }
     }
 }
@@ -295,6 +358,18 @@ impl Default for Panels {
         Self {
             plain: "selection, hyprpicker".into(),
         }
+    }
+}
+
+impl Side {
+    pub const ALL: [(Self, &'static str, &'static str); 2] = [
+        (Self::Left, "left", "Left"),
+        (Self::Right, "right", "Right"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        let own = Self::ALL.iter().find(|(known, ..)| *known == self);
+        own.map_or("right", |(_, name, _)| name)
     }
 }
 
@@ -436,6 +511,15 @@ impl Config {
         if let Some((app, _)) = config.rules.iter().find(|(_, number)| **number == 0) {
             return Err(format!("rules.{app}: workspaces start with 1"));
         }
+        for (number, name) in &config.workspaces {
+            if number.parse::<u32>().ok().is_none_or(|number| number == 0) {
+                return Err(format!("workspaces.{number}: workspaces start with 1"));
+            }
+            if Layout::named(name).is_none() && Way::named(name).is_none() {
+                return Err(format!("workspaces.{number}: {name} is not a layout"));
+            }
+        }
+        within("bars.height", config.bars.height, BAR_HEIGHTS)?;
         config.window.iter().try_for_each(Rule::check)?;
         let is_name = |name: &str| !name.is_empty() && !name.contains(['=', '\0']);
         if let Some(name) = config.environment.keys().find(|name| !is_name(name)) {
@@ -459,6 +543,10 @@ impl Config {
             &config.gradient.end,
             &config.shadow.colour,
             &config.glow.colour,
+            &config.bars.active,
+            &config.bars.inactive,
+            &config.bars.text,
+            &config.bars.inactive_text,
         ] {
             colour(text).ok_or_else(|| format!("{text} is not a colour such as #00d9fb"))?;
         }

@@ -24,6 +24,16 @@ pub enum Action {
     TurnAside,
     TurnTab,
     NextTab,
+    PreviousTab,
+    ZoomIn,
+    ZoomOut,
+    ZoomOff,
+    Join(Direction),
+    TurnTabbed,
+    TurnStacked,
+    NextLayout,
+    PreviousLayout,
+    Maximise,
     TurnSplit,
     NextWindow,
     LastWindow,
@@ -111,7 +121,7 @@ pub struct Keys {
 }
 
 impl Action {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 53] = [
         Self::Terminal,
         Self::Close,
         Self::Fullscreen,
@@ -123,8 +133,18 @@ impl Action {
         Self::NextWindow,
         Self::LastWindow,
         Self::TurnSplit,
+        Self::NextLayout,
+        Self::PreviousLayout,
+        Self::TurnTabbed,
+        Self::TurnStacked,
+        Self::Maximise,
         Self::TurnTab,
+        Self::Join(Direction::Left),
+        Self::Join(Direction::Right),
+        Self::Join(Direction::Up),
+        Self::Join(Direction::Down),
         Self::NextTab,
+        Self::PreviousTab,
         Self::PutAside,
         Self::TurnAside,
         Self::Move(Direction::Left),
@@ -149,6 +169,9 @@ impl Action {
         Self::MoveToWorkspace(7),
         Self::MoveToWorkspace(8),
         Self::MoveToWorkspace(9),
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::ZoomOff,
         Self::PickColour,
         Self::Shortcuts,
         Self::Exit,
@@ -164,6 +187,9 @@ impl Action {
             Self::Exit => ("exit", "End the session", "Super+M"),
             Self::Fullscreen => ("fullscreen", "Fullscreen on or off", "Super+F"),
             Self::Float => ("float", "Floating on or off", "Super+X"),
+            Self::ZoomIn => ("zoom-in", "Make the screen larger", "Super+Ctrl+Equal"),
+            Self::ZoomOut => ("zoom-out", "Make the screen smaller", "Super+Ctrl+Minus"),
+            Self::ZoomOff => ("zoom-off", "Show the whole screen", "Super+Ctrl+0"),
             Self::PickColour => ("pick-colour", "Pick a colour", "Super+Shift+C"),
             Self::Shortcuts => (
                 "shortcuts",
@@ -182,6 +208,48 @@ impl Action {
                 "Super+T",
             ),
             Self::NextTab => ("next-tab", "Go to the next tab", "Super+Grave"),
+            Self::PreviousTab => ("previous-tab", "Go to the tab before", "Super+Shift+Grave"),
+            Self::Join(Direction::Left) => (
+                "join-left",
+                "Put the window into a tab with the left one",
+                "Super+Ctrl+Left",
+            ),
+            Self::Join(Direction::Right) => (
+                "join-right",
+                "Put the window into a tab with the right one",
+                "Super+Ctrl+Right",
+            ),
+            Self::Join(Direction::Up) => (
+                "join-up",
+                "Put the window into a tab with the one above",
+                "Super+Ctrl+Up",
+            ),
+            Self::Join(Direction::Down) => (
+                "join-down",
+                "Put the window into a tab with the one below",
+                "Super+Ctrl+Down",
+            ),
+            Self::TurnTabbed => (
+                "turn-tabbed",
+                "Tabbed mode of the workspace on or off",
+                "Super+W",
+            ),
+            Self::TurnStacked => (
+                "turn-stacked",
+                "Stacked mode of the workspace on or off",
+                "Super+S",
+            ),
+            Self::NextLayout => ("next-layout", "Go to the next layout for tiles", "Super+N"),
+            Self::PreviousLayout => (
+                "previous-layout",
+                "Go to the layout for tiles before",
+                "Super+Shift+N",
+            ),
+            Self::Maximise => (
+                "maximise",
+                "Maximise the window in stacked mode, or make it smaller",
+                "Super+Shift+F",
+            ),
             Self::Focus(Direction::Left) => ("focus-left", "Go to the left window", "Super+Left"),
             Self::Focus(Direction::Right) => {
                 ("focus-right", "Go to the right window", "Super+Right")
@@ -189,7 +257,11 @@ impl Action {
             Self::Focus(Direction::Up) => ("focus-up", "Go to the window above", "Super+Up"),
             Self::Focus(Direction::Down) => ("focus-down", "Go to the window below", "Super+Down"),
             Self::NextWindow => ("next-window", "Go to the next window", "Alt+Tab"),
-            Self::LastWindow => ("last-window", "Go to the window before", "Super+Tab"),
+            Self::LastWindow => (
+                "last-window",
+                "Go to the next tab, or without tabs to the window before",
+                "Super+Tab",
+            ),
             Self::TurnSplit => (
                 "turn-split",
                 "Put two windows beside or below each other",
@@ -213,7 +285,21 @@ impl Action {
     pub(crate) fn gives_way(self) -> bool {
         matches!(
             self,
-            Self::Shortcuts | Self::PutAside | Self::TurnAside | Self::TurnTab | Self::NextTab
+            Self::Shortcuts
+                | Self::PutAside
+                | Self::TurnAside
+                | Self::TurnTab
+                | Self::NextTab
+                | Self::PreviousTab
+                | Self::Join(_)
+                | Self::TurnTabbed
+                | Self::TurnStacked
+                | Self::NextLayout
+                | Self::PreviousLayout
+                | Self::Maximise
+                | Self::ZoomIn
+                | Self::ZoomOut
+                | Self::ZoomOff
         )
     }
 

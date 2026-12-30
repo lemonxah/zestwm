@@ -1,10 +1,12 @@
 use crate::control::names;
+use crate::layouts::Tiles;
 use crate::monitors::keep_inside;
 use crate::programs::{Entries, Launch, line_of, name_of, names_in_line};
 use crate::shutdown::{Program, Started};
 use crate::state::State;
 use crate::text;
 use crate::tree::{Area, Tree};
+use crate::watch::Left;
 use crate::windows::{Mode, Pane};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,6 +30,8 @@ pub(crate) struct Place {
     pub space: u32,
     pub floats: bool,
     pub is_fullscreen: bool,
+    pub is_large: bool,
+    pub tiles_again: bool,
     pub floating: (i32, i32, i32, i32),
     pub base: (i32, i32),
     pub aside: Option<u64>,
@@ -42,7 +46,9 @@ pub(crate) struct Place {
 struct SavedSpace {
     number: u32,
     home: String,
-    tree: Tree<usize>,
+    tiles: Tiles<usize>,
+    #[serde(skip_serializing)]
+    tree: Option<Tree<usize>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -56,6 +62,7 @@ pub struct Arrangement {
     places: Vec<Place>,
     launches: Vec<Launch>,
     replaced: Vec<String>,
+    pub(crate) left: Vec<Left>,
 }
 
 type Launched = Arc<Mutex<Vec<Option<Program>>>>;
@@ -142,9 +149,23 @@ impl Again {
     }
 }
 
+impl Arrangement {
+    pub(crate) fn without_windows(self) -> Self {
+        Self {
+            places: Vec::new(),
+            launches: Vec::new(),
+            replaced: Vec::new(),
+            ..self
+        }
+    }
+}
+
 impl State {
     pub fn arrangement(&self) -> Arrangement {
-        let entries = Entries::read();
+        self.arrangement_from(&Entries::read())
+    }
+
+    pub(crate) fn arrangement_from(&self, entries: &Entries) -> Arrangement {
         let mut panes: Vec<&Pane> = self.panes.iter().collect();
         panes.sort_by_key(|pane| pane.id);
         let number_of = |window: &Window| panes.iter().position(|pane| pane.window == *window);
@@ -199,6 +220,8 @@ impl State {
                 space: shown.space,
                 floats: pane.mode == Mode::Floating,
                 is_fullscreen: pane.is_fullscreen,
+                is_large: pane.is_large,
+                tiles_again: pane.tiles_again,
                 floating: (
                     floating.loc.x,
                     floating.loc.y,
@@ -219,7 +242,8 @@ impl State {
         let spaces = self.spaces.iter().map(|space| SavedSpace {
             number: space.number,
             home: space.home.to_string(),
-            tree: space.tree.mapped(number_of),
+            tiles: space.tiles.mapped(number_of),
+            tree: None,
         });
         let screens = self.monitors.iter();
         let socket = self.socket.as_ref();
@@ -234,6 +258,7 @@ impl State {
             places,
             launches,
             replaced,
+            left: Vec::new(),
         }
     }
 
@@ -256,7 +281,12 @@ impl State {
         told.collect()
     }
 
-    pub fn take_up(&mut self, arrangement: Arrangement) -> Result<(), String> {
+    pub fn take_up(&mut self, mut arrangement: Arrangement) -> Result<(), String> {
+        for space in &mut arrangement.spaces {
+            if let Some(tree) = space.tree.take() {
+                space.tiles.tree = tree;
+            }
+        }
         for (screen, number) in &arrangement.screens {
             let Some(name) = self.monitor_named(screen).map(|own| own.name.clone()) else {
                 continue;
@@ -271,6 +301,9 @@ impl State {
             let home = self.monitor_named(&space.home).map(|own| own.name.clone());
             if let Some(home) = home.filter(|_| self.space(space.number).is_none()) {
                 self.make_space(space.number, &home);
+            }
+            if let Some(own) = self.space_mut(space.number) {
+                own.tiles.takes_shape_of(&space.tiles);
             }
         }
         self.choose_spaces();
@@ -293,6 +326,11 @@ impl State {
             })
             .map(drop)
             .map_err(text)
+    }
+
+    pub(crate) fn left_by_a_crash(&self) -> Vec<Left> {
+        let before = self.returning.as_ref().filter(|_| self.follows_a_crash());
+        before.map_or_else(Vec::new, |before| before.arrangement.left.clone())
     }
 
     pub(crate) fn again(&self) -> Option<Again> {
@@ -378,15 +416,15 @@ impl State {
         }) else {
             return false;
         };
-        let wanted = saved.tree.mapped(|spot| {
+        let wanted = saved.tiles.mapped(|spot| {
             if *spot == place.spot {
                 return Some(window.clone());
             }
             let pane = self.shown_at_spot(*spot)?;
-            (pane.is_tiled() && pane.space == number).then(|| pane.window.clone())
+            (pane.is_in_tree() && pane.space == number).then(|| pane.window.clone())
         });
         self.space_mut(number)
-            .is_some_and(|space| space.tree.graft(window, &wanted))
+            .is_some_and(|space| space.tiles.graft(window, &wanted))
     }
 
     pub(crate) fn takes_focus_again(&self, place: &Place, pane: &Pane) -> bool {
@@ -397,7 +435,8 @@ impl State {
         let is_untouched = focused.is_none_or(|window| returning.at(window).is_some());
         let is_here = pane.space == self.active_monitor().space;
         is_untouched
-            && self.is_visible(pane)
+            && self.is_shown(pane.space)
+            && !self.is_covered(pane)
             && (place.is_focused || (focused.is_none() && is_here))
     }
 

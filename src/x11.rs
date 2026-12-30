@@ -64,6 +64,7 @@ impl State {
             }
         };
         self.x11_client = Some(client.clone());
+        self.scale_x11(self.largest_scale());
         let mut command = Some(command);
         let waiting = self.handle.insert_source(server, move |event, (), state| {
             match event {
@@ -86,22 +87,16 @@ impl State {
 
     fn manage_x11(&mut self, socket: UnixStream, number: u32, client: Client) {
         let started = X11Wm::start_wm(self.handle.clone(), &self.display, socket, client);
-        let mut xwm = match started {
+        let xwm = match started {
             Ok(xwm) => xwm,
             Err(error) => {
                 eprintln!("zestwm: X11 programs will not start: {error}");
                 return;
             }
         };
-        let image = self.cursors.default_image();
-        let short = |length: u32| u16::try_from(length).unwrap_or_default();
-        let _ = xwm.set_cursor(
-            &image.pixels_rgba,
-            (short(image.width), short(image.height)).into(),
-            (short(image.xhot), short(image.yhot)).into(),
-        );
         self.xwm = Some(xwm);
         self.x11_display = Some(number);
+        self.tell_x11_scale(1.0);
         self.tell_x11_main();
     }
 
@@ -247,6 +242,24 @@ impl XwmHandler for State {
     fn unfullscreen_request(&mut self, _: XwmId, surface: X11Surface) {
         if let Some(window) = self.x11_window(&surface) {
             self.set_fullscreen(&window, false);
+        }
+    }
+
+    fn maximize_request(&mut self, _: XwmId, surface: X11Surface) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.maximise(&window, Some(true));
+        }
+    }
+
+    fn unmaximize_request(&mut self, _: XwmId, surface: X11Surface) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.maximise(&window, Some(false));
+        }
+    }
+
+    fn minimize_request(&mut self, _: XwmId, surface: X11Surface) {
+        if let Some(window) = self.x11_window(&surface) {
+            self.minimise(&window);
         }
     }
 

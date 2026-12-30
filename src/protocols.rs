@@ -442,8 +442,26 @@ impl XdgShellHandler for State {
     }
 
     fn maximize_request(&mut self, toplevel: ToplevelSurface) {
-        if toplevel.is_initial_configure_sent() {
-            toplevel.send_configure();
+        match self.window_of(&toplevel) {
+            Some(window) if self.pane(&window).is_some() => {
+                self.maximise(&window, Some(true));
+            }
+            _ if toplevel.is_initial_configure_sent() => {
+                toplevel.send_configure();
+            }
+            _ => {}
+        }
+    }
+
+    fn unmaximize_request(&mut self, toplevel: ToplevelSurface) {
+        if let Some(window) = self.window_of(&toplevel) {
+            self.maximise(&window, Some(false));
+        }
+    }
+
+    fn minimize_request(&mut self, toplevel: ToplevelSurface) {
+        if let Some(window) = self.window_of(&toplevel) {
+            self.minimise(&window);
         }
     }
 

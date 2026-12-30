@@ -102,7 +102,10 @@ fn tabs_share_one_place() {
     desk.state.turn_tab();
     app.settle(&mut desk);
     assert_eq!(desk.area(&first), whole);
-    assert_eq!(app.seen.sizes[one.id], (whole.size.w - 4, whole.size.h - 4));
+    assert_eq!(
+        app.seen.sizes[one.id],
+        (whole.size.w - 4, whole.size.h - 32)
+    );
     assert!(!desk.is_visible(&second) && !desk.is_visible(&third));
     let told = ask(&mut desk, "activewindow").unwrap();
     assert_eq!(told["tabs"].as_array().unwrap().len(), 3);
@@ -133,6 +136,7 @@ fn tabs_share_one_place() {
 #[test]
 fn a_click_on_a_mark_turns_to_the_tab() {
     let mut desk = Desk::new();
+    desk.configure("[bars]\ntabs = false\n");
     let mut app = App::new(&mut desk);
     let (_one, first) = app.open(&mut desk);
     let (_two, second) = app.open(&mut desk);

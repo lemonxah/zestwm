@@ -3,12 +3,12 @@ use crate::memory::hide_drivers;
 use crate::restart::Last;
 use crate::session::is_done_soon;
 use crate::state::State;
-use crate::text;
+use crate::{text, watch};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 use smithay::desktop::{Window, WindowSurface};
-use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::calloop::{Error, RegistrationToken};
 use smithay::reexports::wayland_server::Resource;
 use std::os::fd::OwnedFd;
 use std::process::{Command, Stdio};
@@ -79,7 +79,7 @@ impl Program {
         matches!(poll(&mut ended, Some(&Timespec::default())), Ok(0))
     }
 
-    fn end(&mut self) {
+    pub fn end(&mut self) {
         if !std::mem::replace(&mut self.is_told, true) {
             let _ = pidfd_send_signal(&self.process, Signal::TERM);
         }
@@ -89,6 +89,12 @@ impl Program {
 impl Started {
     fn known(&self) -> std::sync::MutexGuard<'_, Vec<Program>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn ids(&self) -> Vec<u32> {
+        let mut known = self.known();
+        known.retain(Program::is_running);
+        known.iter().map(Program::id).collect()
     }
 
     pub fn run(&self, mut command: Command) -> Option<u32> {
@@ -282,11 +288,16 @@ impl State {
         TimeoutAction::ToDuration(LOOK_AGAIN)
     }
 
-    pub(crate) fn last(&mut self) -> Last {
-        self.shutdown
-            .take()
-            .map(|shutdown| shutdown.after)
-            .unwrap_or_default()
+    pub(crate) fn last(&mut self, ended: Result<(), Error>) -> Last {
+        if let Err(error) = ended {
+            return Last::Failed(error.to_string());
+        }
+        let after = self.shutdown.take().map(|shutdown| shutdown.after);
+        let after = after.unwrap_or_default();
+        if after != Last::Restart {
+            watch::forget();
+        }
+        after
     }
 }
 

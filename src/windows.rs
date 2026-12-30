@@ -2,13 +2,14 @@ use crate::aside::HIDDEN;
 use crate::config::colour;
 use crate::control::{close, names};
 use crate::focus::Focus;
+use crate::layouts::{Handle, Way};
 use crate::looks::{Look, Paint};
 use crate::monitors::{Monitor, Name};
 use crate::places::Place;
 use crate::rules::Rule;
 use crate::state::State;
 use crate::tabs::Stand;
-use crate::tree::{Area, Divider, Split};
+use crate::tree::{Area, Split};
 use smithay::backend::input::InputTime;
 use smithay::desktop::utils::under_from_surface_tree;
 use smithay::desktop::{PopupManager, Window, WindowSurface, WindowSurfaceType};
@@ -27,6 +28,8 @@ use smithay::xwayland::xwm::WmWindowType;
 const SMALLEST: (i32, i32) = (120, 80);
 const CORNER: f64 = 16.0;
 const SEEN: i32 = 24;
+const NEAR: i32 = 16;
+const PULLED: i32 = 8;
 const TILED: [xdg_toplevel::State; 4] = [
     xdg_toplevel::State::TiledLeft,
     xdg_toplevel::State::TiledRight,
@@ -34,7 +37,14 @@ const TILED: [xdg_toplevel::State; 4] = [
     xdg_toplevel::State::TiledBottom,
 ];
 
-type Tiles = Vec<(Window, Area)>;
+struct Room {
+    space: u32,
+    is_stacked: bool,
+    screen: Area,
+    bounds: Area,
+    tiles: Vec<(Window, Area)>,
+}
+
 pub type Under = (WlSurface, Point<f64, Logical>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +66,7 @@ pub struct Drag {
     pub area: Area,
     pub edges: Option<Edges>,
     moved: Point<i32, Logical>,
-    dividers: Vec<(Split, Divider)>,
+    dividers: Vec<(Split, Handle)>,
 }
 
 pub struct Waiting {
@@ -77,6 +87,10 @@ pub struct Pane {
     pub(crate) thickness: i32,
     pub(crate) aside: Option<u64>,
     pub(crate) rule: Rule,
+    pub(crate) bar: i32,
+    pub(crate) is_stacked: bool,
+    pub(crate) is_large: bool,
+    pub(crate) tiles_again: bool,
     base: Point<i32, Logical>,
     floating: Area,
     edges: Edges,
@@ -86,16 +100,35 @@ pub fn surface_of(window: &Window) -> Option<WlSurface> {
     window.wl_surface().map(std::borrow::Cow::into_owned)
 }
 
-fn with_border(size: Size<i32, Logical>, border: i32) -> Size<i32, Logical> {
-    (size.w + 2 * border, size.h + 2 * border).into()
+fn with_border(size: Size<i32, Logical>, border: i32, bar: i32) -> Size<i32, Logical> {
+    (size.w + 2 * border, size.h + 2 * border + bar).into()
 }
 
-fn inside(area: Area, border: i32) -> Area {
-    let shrink = |length: i32| (length - 2 * border).max(1);
+fn inside(area: Area, border: i32, bar: i32) -> Area {
+    let shrink = |length: i32, by: i32| (length - 2 * border - by).max(1);
     Area::new(
-        area.loc + Point::from((border, border)),
-        (shrink(area.size.w), shrink(area.size.h)).into(),
+        area.loc + Point::from((border, border + bar)),
+        (shrink(area.size.w, 0), shrink(area.size.h, bar)).into(),
     )
+}
+
+pub(crate) fn cascaded(mut area: Area, taken: &[Area], bounds: Area, step: i32) -> Area {
+    let room = bounds.loc + bounds.size - area.size.to_point();
+    let is_near = |one: i32, other: i32| (one - other).abs() < NEAR;
+    let is_taken = |area: Area| {
+        let mut taken = taken.iter();
+        taken.any(|known| is_near(known.loc.x, area.loc.x) && is_near(known.loc.y, area.loc.y))
+    };
+    for _ in 0..taken.len() {
+        if !is_taken(area) {
+            break;
+        }
+        area.loc += (step, step).into();
+        if area.loc.x > room.x || area.loc.y > room.y {
+            area.loc = bounds.loc;
+        }
+    }
+    area
 }
 
 pub(crate) fn centred(size: Size<i32, Logical>, around: Area, screen: Area) -> Area {
@@ -180,6 +213,10 @@ impl Pane {
             thickness,
             aside: None,
             rule: Rule::default(),
+            bar: 0,
+            is_stacked: false,
+            is_large: false,
+            tiles_again: false,
             floating: if mode == Mode::Floating {
                 area
             } else {
@@ -190,7 +227,15 @@ impl Pane {
     }
 
     pub fn is_tiled(&self) -> bool {
+        self.is_in_tree() && !self.is_stacked
+    }
+
+    pub(crate) fn is_in_tree(&self) -> bool {
         self.mode == Mode::Tiled
+    }
+
+    pub(crate) fn fills_the_screen(&self) -> bool {
+        self.is_large && self.is_stacked && !self.is_hidden()
     }
 
     pub(crate) fn floating(&self) -> Area {
@@ -218,6 +263,8 @@ impl Pane {
             base: self.base,
             mode: self.mode,
             is_fullscreen: self.is_fullscreen,
+            is_stacked: self.is_stacked,
+            is_large: self.is_large,
             aside: self.aside,
             spot: self.area.to_f64(),
             frame: if self.is_fullscreen { 0.0 } else { 1.0 },
@@ -230,6 +277,8 @@ impl Pane {
         self.base = stand.base;
         self.mode = stand.mode;
         self.is_fullscreen = stand.is_fullscreen;
+        self.is_stacked = stand.is_stacked;
+        self.is_large = stand.is_large;
         self.aside = stand.aside;
         self.edges = Edges::default();
         self.look.starts_at(stand.spot, stand.frame);
@@ -254,8 +303,22 @@ impl Pane {
         if self.is_fullscreen {
             self.area
         } else {
-            inside(self.area, self.thickness)
+            inside(self.area, self.thickness, self.bar)
         }
+    }
+
+    pub(crate) fn framed(&self) -> Area {
+        if self.is_fullscreen {
+            self.area
+        } else {
+            inside(self.area, self.thickness, 0)
+        }
+    }
+
+    pub(crate) fn bar_area(&self) -> Option<Area> {
+        let framed = self.framed();
+        let size = (framed.size.w, self.bar).into();
+        (self.bar > 0 && !self.is_fullscreen).then(|| Area::new(framed.loc, size))
     }
 
     pub fn origin(&self) -> Point<i32, Logical> {
@@ -280,7 +343,7 @@ impl Pane {
         let WindowSurface::Wayland(toplevel) = self.window.underlying_surface() else {
             return;
         };
-        let size = with_border(self.window.geometry().size, self.thickness);
+        let size = with_border(self.window.geometry().size, self.thickness, self.bar);
         if self.edges.x < 0 {
             self.area.loc.x += self.floating.size.w - size.w;
         }
@@ -289,7 +352,7 @@ impl Pane {
         }
         self.area.size = size;
         let told = toplevel.with_committed_state(|state| state.and_then(|state| state.size));
-        if !is_dragged && told == Some(inside(self.floating, self.thickness).size) {
+        if !is_dragged && told == Some(inside(self.floating, self.thickness, self.bar).size) {
             self.floating = self.area;
         }
     }
@@ -297,57 +360,52 @@ impl Pane {
     fn tell(&self, bounds: Size<i32, Logical>) {
         let wanted = if self.is_fullscreen {
             self.area
-        } else if self.mode == Mode::Floating {
-            inside(self.floating, self.thickness)
+        } else if self.is_tiled() || self.fills_the_screen() {
+            inside(self.area, self.thickness, self.bar)
         } else {
-            inside(self.area, self.thickness)
+            inside(self.floating, self.thickness, self.bar)
         };
         match self.window.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
-                suggest(
-                    toplevel,
-                    Some(wanted.size),
-                    bounds,
-                    self.mode,
-                    self.is_fullscreen,
-                );
+                self.suggest(toplevel, Some(wanted.size), bounds);
                 if toplevel.is_initial_configure_sent() {
                     toplevel.send_pending_configure();
                 }
             }
             WindowSurface::X11(surface) => {
                 let _ = surface.set_fullscreen(self.is_fullscreen);
+                let _ = surface.set_maximized(self.fills_the_screen());
                 if surface.last_configure() != wanted {
                     let _ = surface.configure(wanted);
                 }
             }
         }
     }
-}
 
-fn suggest(
-    toplevel: &ToplevelSurface,
-    size: Option<Size<i32, Logical>>,
-    bounds: Size<i32, Logical>,
-    mode: Mode,
-    is_fullscreen: bool,
-) {
-    toplevel.with_pending_state(|state| {
-        state.size = size;
-        state.bounds = Some(bounds);
-        for side in TILED {
-            if mode == Mode::Tiled && !is_fullscreen {
-                state.states.set(side);
-            } else {
-                state.states.unset(side);
+    fn suggest(
+        &self,
+        toplevel: &ToplevelSurface,
+        size: Option<Size<i32, Logical>>,
+        bounds: Size<i32, Logical>,
+    ) {
+        let is_tiled = self.is_tiled() && !self.is_fullscreen;
+        let whole = [
+            (xdg_toplevel::State::Fullscreen, self.is_fullscreen),
+            (xdg_toplevel::State::Maximized, self.fills_the_screen()),
+        ];
+        let sides = TILED.into_iter().map(|side| (side, is_tiled));
+        toplevel.with_pending_state(|state| {
+            state.size = size;
+            state.bounds = Some(bounds);
+            for (name, is_set) in sides.chain(whole) {
+                if is_set {
+                    state.states.set(name);
+                } else {
+                    state.states.unset(name);
+                }
             }
-        }
-        if is_fullscreen {
-            state.states.set(xdg_toplevel::State::Fullscreen);
-        } else {
-            state.states.unset(xdg_toplevel::State::Fullscreen);
-        }
-    });
+        });
+    }
 }
 
 impl State {
@@ -414,15 +472,22 @@ impl State {
             .find(|pane| pane.is_fullscreen && pane.space == space)
     }
 
-    fn is_covered(&self, pane: &Pane) -> bool {
+    pub(crate) fn is_covered(&self, pane: &Pane) -> bool {
         self.fullscreen_in(pane.space).is_some_and(|full| {
             full.window != pane.window
-                && (pane.is_tiled() || !is_same_program(&pane.window, &full.window))
+                && (pane.is_in_tree() || !is_same_program(&pane.window, &full.window))
         })
     }
 
+    pub(crate) fn is_behind_a_tab(&self, pane: &Pane) -> bool {
+        pane.is_tiled()
+            && self
+                .space(pane.space)
+                .is_some_and(|space| !space.tiles.shows(&pane.window))
+    }
+
     pub fn is_visible(&self, pane: &Pane) -> bool {
-        self.is_shown(pane.space) && !self.is_covered(pane)
+        self.is_shown(pane.space) && !self.is_covered(pane) && !self.is_behind_a_tab(pane)
     }
 
     fn opens_over_fullscreen(&self, window: &Window, space: u32) -> bool {
@@ -433,7 +498,7 @@ impl State {
     }
 
     pub fn front_to_back(&self) -> impl Iterator<Item = &Pane> {
-        let is_above = |pane: &&Pane| pane.mode == Mode::Floating && !pane.is_fullscreen;
+        let is_above = |pane: &&Pane| !pane.is_tiled() && !pane.is_fullscreen;
         let above = self.panes.iter().rev().filter(is_above);
         let below = self.panes.iter().filter(move |pane| !is_above(pane));
         above.chain(below).filter(|pane| self.is_visible(pane))
@@ -455,7 +520,7 @@ impl State {
     pub(crate) fn last_tiled_in(&self, space: u32) -> Option<&Window> {
         self.recent.iter().rev().find(|window| {
             self.pane(window)
-                .is_some_and(|pane| pane.is_tiled() && pane.space == space)
+                .is_some_and(|pane| pane.is_in_tree() && pane.space == space)
         })
     }
 
@@ -543,15 +608,24 @@ impl State {
         };
         let before = place.filter(|place| place.floats).map(Place::floating);
         let before = before.filter(|area| !area.is_empty());
+        let is_stacked = self.way_of(space) == Way::Stacked;
+        let bar = self.bar_of(window, space, &rule, !(floats || is_over));
+        let content = match window.underlying_surface() {
+            WindowSurface::Wayland(_) => window.geometry().size,
+            WindowSurface::X11(surface) => surface.last_configure().size,
+        };
+        let content = rule.size.map_or(content, Size::from);
+        let size = with_border(content, border, bar);
         let mut pane = if let Some(area) = before {
             Pane::new(window.clone(), Mode::Floating, area, border, monitor)
+        } else if is_stacked && !(floats || is_over) {
+            let bounds = self.workarea(monitor);
+            let size = (size.w.min(bounds.size.w), size.h.min(bounds.size.h)).into();
+            let area = self.place_in_stack(size, space, bounds);
+            let mut pane = Pane::new(window.clone(), Mode::Tiled, area, border, monitor);
+            pane.floating = area;
+            pane
         } else if floats || is_over {
-            let content = match window.underlying_surface() {
-                WindowSurface::Wayland(_) => window.geometry().size,
-                WindowSurface::X11(surface) => surface.last_configure().size,
-            };
-            let content = rule.size.map_or(content, Size::from);
-            let size = with_border(content, border);
             let parent = self.parent_of(window).filter(|pane| pane.space == space);
             let around = parent.map_or(screen, |pane| pane.area);
             let area = rule
@@ -560,15 +634,13 @@ impl State {
             Pane::new(window.clone(), Mode::Floating, area, border, monitor)
         } else {
             let bounds = self.workarea(monitor);
-            let mut tree = self
-                .spaces
-                .iter()
-                .find(|known| known.number == space)
-                .map(|space| space.tree.clone())
-                .unwrap_or_default();
+            let mut tiles = self
+                .space(space)
+                .map_or_else(|| self.tiles_for(space), |space| space.tiles.clone());
             let beside = self.last_tiled_in(space);
-            tree.insert(window, beside, bounds, self.config.windows.gap);
-            let area = tree
+            tiles.insert(window, beside, bounds, self.config.windows.gap);
+            tiles.follow(window);
+            let area = tiles
                 .areas(bounds, self.config.windows.gap)
                 .into_iter()
                 .find(|(known, _)| known == window)
@@ -577,12 +649,19 @@ impl State {
         };
         pane.space = space;
         pane.rule = rule;
+        pane.bar = bar;
+        pane.is_stacked = is_stacked;
         if let Some(place) = place {
             if !place.floating().is_empty() {
                 pane.floats_at(place.floating());
                 pane.stands_on(place.base.into());
             }
             pane.aside = place.aside;
+            pane.is_large = place.is_large;
+            pane.tiles_again = place.tiles_again;
+        }
+        if !pane.is_tiled() && !pane.floating.is_empty() {
+            pane.area = pane.floating;
         }
         if wants_fullscreen {
             pane.is_fullscreen = true;
@@ -612,9 +691,9 @@ impl State {
                 let has_size = pane.is_fullscreen
                     || pane.is_tiled()
                     || pane.rule.size.is_some()
-                    || place.is_some_and(|place| place.floats);
+                    || place.is_some_and(|place| !place.floating().is_empty());
                 let size = has_size.then(|| pane.inside().size);
-                suggest(toplevel, size, bounds, pane.mode, pane.is_fullscreen);
+                pane.suggest(toplevel, size, bounds);
                 toplevel.send_configure();
             }
             WindowSurface::X11(_) => pane.tell(bounds),
@@ -657,7 +736,7 @@ impl State {
         };
         self.windows_seen += 1;
         pane.id = self.windows_seen;
-        let is_in_tree = pane.is_tiled() && number != HIDDEN;
+        let is_in_tree = pane.is_in_tree() && number != HIDDEN;
         let is_back = is_in_tree
             && place
                 .as_ref()
@@ -667,7 +746,7 @@ impl State {
             let bounds = self.workarea(self.monitor_of(number));
             let gap = self.config.windows.gap;
             if let Some(space) = self.space_mut(number) {
-                space.tree.insert(window, beside.as_ref(), bounds, gap);
+                space.tiles.insert(window, beside.as_ref(), bounds, gap);
             }
         }
         if wants_fullscreen {
@@ -714,7 +793,13 @@ impl State {
         self.drop_captures();
         self.recent.retain(|known| known != window);
         for space in &mut self.spaces {
-            space.tree.remove(window);
+            space.tiles.remove(window);
+        }
+        if let Some(number) = number
+            && let Some(next) = self.last_tiled_in(number).cloned()
+            && let Some(space) = self.space_mut(number)
+        {
+            space.tiles.follow(&next);
         }
         if self.hovered.as_ref() == Some(window) {
             self.hovered = None;
@@ -735,34 +820,51 @@ impl State {
 
     pub fn arrange(&mut self) {
         let gap = self.config.windows.gap;
-        let places: Vec<(u32, Area, Area, Tiles)> = self
+        let places: Vec<Room> = self
             .spaces
             .iter()
             .map(|space| {
                 let monitor = self.monitor_of(space.number);
                 let bounds = self.workarea(monitor);
-                let tiled = space.tree.areas(bounds, gap);
-                (space.number, monitor.area, bounds, tiled)
+                Room {
+                    space: space.number,
+                    is_stacked: space.tiles.way == Way::Stacked,
+                    screen: monitor.area,
+                    bounds,
+                    tiles: space.tiles.areas(bounds, gap),
+                }
             })
             .collect();
+        let bars: Vec<i32> = self
+            .panes
+            .iter()
+            .map(|pane| {
+                let (window, space) = (&pane.window, pane.space);
+                self.bar_of(window, space, &pane.rule, pane.is_in_tree())
+            })
+            .collect();
+        self.place_new_in_stacks();
         let dragged = self.drag.as_ref().map(|drag| drag.window.clone());
         let border = self.config.windows.border;
-        for pane in &mut self.panes {
-            let Some((_, screen, bounds, tiled)) =
-                places.iter().find(|(number, ..)| *number == pane.space)
-            else {
+        for (pane, bar) in self.panes.iter_mut().zip(bars) {
+            let Some(room) = places.iter().find(|room| room.space == pane.space) else {
                 continue;
             };
             pane.thickness = border;
-            pane.follow_monitor(*screen);
+            pane.bar = bar;
+            pane.is_stacked = room.is_stacked;
+            pane.follow_monitor(room.screen);
+            let mut tiles = room.tiles.iter();
             if pane.is_fullscreen {
-                pane.area = *screen;
-            } else if pane.mode == Mode::Floating {
+                pane.area = room.screen;
+            } else if pane.fills_the_screen() {
+                pane.area = room.bounds;
+            } else if !pane.is_tiled() {
                 pane.place_floating(dragged.as_ref() == Some(&pane.window));
-            } else if let Some((_, area)) = tiled.iter().find(|(known, _)| *known == pane.window) {
+            } else if let Some((_, area)) = tiles.find(|(known, _)| *known == pane.window) {
                 pane.area = *area;
             }
-            pane.tell(bounds.size);
+            pane.tell(room.bounds.size);
         }
         self.repaint();
         for monitor in &mut self.monitors {
@@ -780,7 +882,8 @@ impl State {
             .is_some_and(|drag| drag.window == *window);
         let (now, animations) = (self.now(), self.config.animations.clone());
         if let Some(pane) = self.pane_mut(window)
-            && pane.mode == Mode::Floating
+            && !pane.is_tiled()
+            && !pane.fills_the_screen()
             && !pane.is_fullscreen
             && window.is_wayland()
         {
@@ -790,17 +893,59 @@ impl State {
     }
 
     pub fn focus(&mut self, window: Option<Window>) {
+        self.focus_and(window, true);
+    }
+
+    pub(crate) fn focus_below_the_pointer(&mut self, window: Option<Window>) {
+        let stays = window
+            .as_ref()
+            .and_then(|window| self.pane(window))
+            .is_some_and(|pane| {
+                let space = self.space(pane.space);
+                pane.is_stacked || space.is_some_and(|space| space.tiles.is_strip())
+            });
+        self.focus_and(window, !stays);
+    }
+
+    pub(crate) fn raise(&mut self, window: &Window) {
+        if let Some(at) = self.panes.iter().position(|pane| pane.window == *window) {
+            let pane = self.panes.remove(at);
+            self.panes.push(pane);
+        }
+        if let (Some(surface), Some(xwm)) = (window.x11_surface(), &mut self.xwm) {
+            let _ = xwm.raise_window(surface);
+        }
+        let space = self.pane(window).filter(|pane| pane.is_in_tree());
+        let space = space.map(|pane| pane.space);
+        if let Some(space) = space.and_then(|number| self.space_mut(number))
+            && space.tiles.follow(window)
+        {
+            self.arrange();
+        }
+        self.redraw = true;
+        self.is_pointer_stale = true;
+    }
+
+    pub(crate) fn bring_forward(&mut self, window: &Window) {
+        let is_last = self.panes.last().map(|pane| &pane.window) == Some(window);
+        let Some(pane) = self.pane(window) else {
+            return;
+        };
+        let space = self.space(pane.space);
+        let is_strip = space.is_some_and(|space| space.tiles.is_strip());
+        if is_strip || (pane.is_stacked && !is_last) {
+            self.raise(window);
+        }
+    }
+
+    fn focus_and(&mut self, window: Option<Window>, raises: bool) {
         self.focused.clone_from(&window);
         self.panel = None;
         if let Some(window) = &window {
             self.recent.retain(|known| known != window);
             self.recent.push(window.clone());
-            if let Some(at) = self.panes.iter().position(|pane| pane.window == *window) {
-                let pane = self.panes.remove(at);
-                self.panes.push(pane);
-            }
-            if let (Some(surface), Some(xwm)) = (window.x11_surface(), &mut self.xwm) {
-                let _ = xwm.raise_window(surface);
+            if raises {
+                self.raise(window);
             }
         }
         self.repaint();
@@ -875,11 +1020,12 @@ impl State {
     pub fn place(&mut self, window: &Window, area: Area) -> bool {
         let Some(pane) = self
             .pane_mut(window)
-            .filter(|pane| pane.mode == Mode::Floating && !pane.is_fullscreen)
+            .filter(|pane| !pane.is_tiled() && !pane.is_fullscreen)
         else {
             return false;
         };
         pane.edges = Edges::default();
+        pane.is_large = false;
         pane.floating = area;
         self.adopt(window);
         self.arrange();
@@ -960,7 +1106,8 @@ impl State {
     }
 
     pub fn toggle_floating_of(&mut self, window: &Window) {
-        let Some(number) = self.pane(window).map(|pane| pane.space) else {
+        let pane = self.pane(window).filter(|pane| !pane.is_stacked);
+        let Some(number) = pane.map(|pane| pane.space) else {
             return;
         };
         let monitor = self.monitor_of(number);
@@ -974,7 +1121,7 @@ impl State {
                 *other != window
                     && self
                         .pane(other)
-                        .is_some_and(|pane| pane.is_tiled() && pane.space == number)
+                        .is_some_and(|pane| pane.is_in_tree() && pane.space == number)
             })
             .cloned();
         let Some(pane) = self.pane_mut(window).filter(|pane| !pane.is_fullscreen) else {
@@ -983,13 +1130,13 @@ impl State {
         if pane.mode == Mode::Tiled {
             pane.float_in(bounds, screen);
             if let Some(space) = self.space_mut(number) {
-                space.tree.remove(window);
+                space.tiles.remove(window);
             }
         } else {
             pane.mode = Mode::Tiled;
             pane.aside = None;
             if let Some(space) = self.space_mut(number) {
-                space.tree.insert(window, beside.as_ref(), bounds, gap);
+                space.tiles.insert(window, beside.as_ref(), bounds, gap);
             }
         }
         self.arrange();
@@ -1000,6 +1147,9 @@ impl State {
         let Some(pane) = self.pane(window).filter(|pane| !pane.is_fullscreen) else {
             return false;
         };
+        if pane.fills_the_screen() && edges.is_some() {
+            return false;
+        }
         let (area, is_tiled) = (pane.area, pane.is_tiled());
         let dividers = match edges {
             Some(edges) if is_tiled => self.dividers(pane, edges),
@@ -1008,7 +1158,8 @@ impl State {
         if is_tiled && edges.is_some() && dividers.is_empty() {
             return false;
         }
-        if let Some(pane) = self.pane_mut(window).filter(|_| !is_tiled) {
+        let is_free = |pane: &&mut Pane| !is_tiled && !pane.fills_the_screen();
+        if let Some(pane) = self.pane_mut(window).filter(is_free) {
             pane.edges = edges.unwrap_or_default();
             pane.floating = area;
         }
@@ -1024,7 +1175,7 @@ impl State {
         true
     }
 
-    fn dividers(&self, pane: &Pane, edges: Edges) -> Vec<(Split, Divider)> {
+    fn dividers(&self, pane: &Pane, edges: Edges) -> Vec<(Split, Handle)> {
         let Some(space) = self.spaces.iter().find(|space| space.number == pane.space) else {
             return Vec::new();
         };
@@ -1033,7 +1184,7 @@ impl State {
         [(Split::SideBySide, edges.x), (Split::Stacked, edges.y)]
             .into_iter()
             .filter_map(|(split, side)| {
-                let find = |side| space.tree.divider(&pane.window, split, side, bounds, gap);
+                let find = |side| space.tiles.divider(&pane.window, split, side, bounds, gap);
                 Some((split, find(side).or_else(|| find(-side))?))
             })
             .collect()
@@ -1044,6 +1195,9 @@ impl State {
     }
 
     pub(crate) fn drop_window(&mut self, drag: &Drag) {
+        if self.drop_on_a_bar(drag) {
+            return;
+        }
         let Some((from, by)) = self
             .pane(&drag.window)
             .filter(|pane| pane.is_tiled() && drag.edges.is_none())
@@ -1059,6 +1213,23 @@ impl State {
         }
         let at = self.pointer_at;
         let to = self.monitor_at(at).space;
+        if to != from && self.way_of(to) == Way::Stacked {
+            let start = drag.area.loc + drag.moved;
+            self.put_in_space(&drag.window, to);
+            if let Some(pane) = self.pane_mut(&drag.window) {
+                let known = pane.floating.size;
+                let size = if known.is_empty() {
+                    drag.area.size
+                } else {
+                    known
+                };
+                pane.floating = Area::new(start, size);
+                pane.is_large = false;
+            }
+            self.arrange();
+            self.focus(Some(drag.window.clone()));
+            return;
+        }
         let other = self.window_under(at).cloned();
         let other = other.filter(|other| self.pane(other).is_some_and(Pane::is_tiled));
         let bounds = self.workarea(self.monitor_of(to));
@@ -1070,10 +1241,10 @@ impl State {
             && let Some(space) = self.space_mut(to)
         {
             if to != from {
-                space.tree.remove(&drag.window);
+                space.tiles.remove(&drag.window);
             }
             let at = at.to_i32_round();
-            space.tree.drop_on(&drag.window, &other, at, bounds, gap);
+            space.tiles.drop_on(&drag.window, &other, at, bounds, gap);
         }
         self.arrange();
         self.focus(Some(drag.window.clone()));
@@ -1088,22 +1259,24 @@ impl State {
         {
             return None;
         }
-        let is_inside = |pane: &Pane| pane.inside().to_f64().contains(at);
+        let is_inside = |pane: &Pane| pane.framed().to_f64().contains(at);
         let reach = (self.config.windows.gap / 2).max(1);
-        let hit = self
-            .front_to_back()
-            .find(|pane| pane.area.to_f64().contains(at));
+        let hit = self.pane_under(at);
+        let is_large = |pane: &Pane| pane.fills_the_screen();
         let pane = match hit {
-            Some(pane) if is_inside(pane) => return None,
+            Some(pane) if is_inside(pane) || is_large(pane) => return None,
             Some(pane) => pane,
             None => self.front_to_back().find(|pane| {
+                if !self.reaches(pane, monitor) {
+                    return false;
+                }
                 let mut near = pane.area;
                 near.loc -= (reach, reach).into();
                 near.size += (2 * reach, 2 * reach).into();
                 near.to_f64().contains(at)
             })?,
         };
-        let inside = pane.inside().to_f64();
+        let inside = pane.framed().to_f64();
         let end = inside.loc + inside.size.to_point();
         let side = |at: f64, start: f64, end: f64, reach: f64| {
             i32::from(at >= end - reach) - i32::from(at < start + reach)
@@ -1117,7 +1290,7 @@ impl State {
         } else if edges.y == 0 {
             edges.y = side(at.y, inside.loc.y, end.y, CORNER);
         }
-        let can_move = pane.mode == Mode::Floating || !self.dividers(pane, edges).is_empty();
+        let can_move = !pane.is_tiled() || !self.dividers(pane, edges).is_empty();
         can_move.then(|| (pane.window.clone(), edges))
     }
 
@@ -1126,7 +1299,7 @@ impl State {
             && let Some(number) = self.pane(&window).map(|pane| pane.space)
             && let Some(space) = self.space_mut(number)
         {
-            space.tree.turn(&window);
+            space.tiles.turn(&window);
             self.arrange();
         }
     }
@@ -1136,7 +1309,7 @@ impl State {
         let mut known: Vec<(u64, Window)> = self
             .panes
             .iter()
-            .filter(|pane| pane.space == space && self.is_visible(pane))
+            .filter(|pane| pane.space == space && !self.is_covered(pane))
             .map(|pane| (pane.id, pane.window.clone()))
             .collect();
         known.sort_by_key(|(id, _)| *id);
@@ -1174,20 +1347,38 @@ impl State {
             return;
         };
         let moved: Point<i32, Logical> = (at - drag.start).to_i32_round();
+        let (window, is_pull) = (drag.window.clone(), drag.edges.is_none());
+        if self.pane(&window).is_some_and(Pane::fills_the_screen) {
+            if !is_pull || moved.x.abs().max(moved.y.abs()) < PULLED {
+                return;
+            }
+            self.pull_down(&window, at);
+        }
+        self.forget_click(moved);
+        let Some(drag) = &mut self.drag else {
+            return;
+        };
+        let moved: Point<i32, Logical> = (at - drag.start).to_i32_round();
         drag.moved = moved;
         let mut area = drag.area;
         let border = self.config.windows.border;
-        let window = drag.window.clone();
+        let mut panes = self.panes.iter();
+        let bar = panes.find(|pane| pane.window == window);
+        let bar = bar.map_or(0, |pane| pane.bar);
         if let Some(edges) = drag.edges {
             let (min, max) = size_limits(&window);
-            let limit = |length: i32, smallest: i32, min: i32, max: i32| {
-                let min = smallest.max(min + 2 * border);
-                let max = if max > 0 { max + 2 * border } else { i32::MAX };
+            let limit = |length: i32, smallest: i32, min: i32, max: i32, extra: i32| {
+                let min = smallest.max(min + extra);
+                let max = if max > 0 { max + extra } else { i32::MAX };
                 length.clamp(min, max.max(min))
             };
+            let (wide, high) = (
+                area.size.w + moved.x * edges.x,
+                area.size.h + moved.y * edges.y,
+            );
             area.size = (
-                limit(area.size.w + moved.x * edges.x, SMALLEST.0, min.w, max.w),
-                limit(area.size.h + moved.y * edges.y, SMALLEST.1, min.h, max.h),
+                limit(wide, SMALLEST.0, min.w, max.w, 2 * border),
+                limit(high, SMALLEST.1 + bar, min.h, max.h, 2 * border + bar),
             )
                 .into();
             if edges.x < 0 {
@@ -1209,7 +1400,7 @@ impl State {
                         Split::SideBySide => moved.x,
                         Split::Stacked => moved.y,
                     };
-                    space.tree.move_divider(divider, by);
+                    space.tiles.move_divider(divider, by);
                 }
             }
             self.arrange();
@@ -1231,13 +1422,13 @@ impl State {
     pub fn move_floating(&mut self, window: &Window, content: Area) -> bool {
         let Some(pane) = self
             .pane_mut(window)
-            .filter(|pane| pane.mode == Mode::Floating && !pane.is_fullscreen)
+            .filter(|pane| !pane.is_tiled() && !pane.fills_the_screen() && !pane.is_fullscreen)
         else {
             return false;
         };
         pane.floating = Area::new(
-            content.loc - Point::from((pane.thickness, pane.thickness)),
-            with_border(content.size, pane.thickness),
+            content.loc - Point::from((pane.thickness, pane.thickness + pane.bar)),
+            with_border(content.size, pane.thickness, pane.bar),
         );
         let (wanted, space) = (pane.floating, pane.space);
         let is_seen = |screen: Area| {
@@ -1260,9 +1451,17 @@ impl State {
         if self.is_locked() || self.panel_above(monitor, at).is_some() {
             return None;
         }
+        self.pane_under(at).map(|pane| &pane.window)
+    }
+
+    pub(crate) fn reaches(&self, pane: &Pane, monitor: &Monitor) -> bool {
+        !pane.is_tiled() || self.monitor_of(pane.space).name == monitor.name
+    }
+
+    pub(crate) fn pane_under(&self, at: Point<f64, Logical>) -> Option<&Pane> {
+        let monitor = self.monitor_at(at);
         self.front_to_back()
-            .find(|pane| pane.area.to_f64().contains(at))
-            .map(|pane| &pane.window)
+            .find(|pane| pane.area.to_f64().contains(at) && self.reaches(pane, monitor))
     }
 
     fn panel_above(&self, monitor: &Monitor, at: Point<f64, Logical>) -> Option<Under> {
@@ -1300,21 +1499,16 @@ impl State {
         unmanaged
             .or_else(|| self.panel_above(monitor, at))
             .or_else(|| self.front_to_back().find_map(|pane| find(pane, popups)))
-            .or_else(|| {
-                let hit = self
-                    .front_to_back()
-                    .find(|pane| pane.area.to_f64().contains(at));
-                match hit {
-                    Some(pane) => pane
-                        .inside()
-                        .to_f64()
-                        .contains(at)
-                        .then(|| find(pane, contents))
-                        .flatten(),
-                    None => [Layer::Bottom, Layer::Background]
-                        .into_iter()
-                        .find_map(|layer| monitor.panel_under(layer, at, all)),
-                }
+            .or_else(|| match self.pane_under(at) {
+                Some(pane) => pane
+                    .inside()
+                    .to_f64()
+                    .contains(at)
+                    .then(|| find(pane, contents))
+                    .flatten(),
+                None => [Layer::Bottom, Layer::Background]
+                    .into_iter()
+                    .find_map(|layer| monitor.panel_under(layer, at, all)),
             })
     }
 }

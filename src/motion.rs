@@ -156,6 +156,10 @@ impl<T: Mix> Moving<T> {
         }
     }
 
+    pub fn end(&self) -> T {
+        self.to
+    }
+
     pub fn is_moving(&self, now: Duration) -> bool {
         now < self.start + self.length
     }

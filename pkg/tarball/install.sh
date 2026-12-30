@@ -23,7 +23,7 @@ install_all() {
         install -Dm"$mode" "$file" "$PREFIX/$file"
     done
     sed -i "s|/usr/bin/zestwm|$PREFIX/bin/zestwm|g" "$PREFIX/$ENTRY"
-    [ -x /usr/bin/systemd-cat ] || sed -i "s|^Exec=.*|Exec=$PREFIX/bin/zestwm|" "$PREFIX/$ENTRY"
+    [ -x /usr/bin/systemd-cat ] || sed -i "s|^Exec=.*|Exec=$PREFIX/bin/zestwm-watch|" "$PREFIX/$ENTRY"
     if [ -e "/$SHARING" ] && ! cmp -s "$SHARING" "/$SHARING"; then
         echo "/$SHARING was changed on this system and stays as it is"
     else

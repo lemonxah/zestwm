@@ -2,6 +2,7 @@ use crate::lens::font;
 use crate::restart::{self, Last};
 use crate::state::State;
 use crate::text;
+use crate::watch::{end_programs, has_crashed};
 use crate::{config, control};
 use smithay::backend::input::InputTime;
 use smithay::backend::libinput::LibinputSessionInterface;
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 const SIZE: (i32, i32) = (1280, 800);
 const PATIENCE: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
+const SEAT_AGAIN: Duration = Duration::from_millis(200);
 const TARGET: &str = "zestwm-session.target";
 const TOLD: [&str; 5] = [
     "WAYLAND_DISPLAY",
@@ -82,11 +84,21 @@ fn end_services() {
 impl State {
     pub(crate) fn begin(&self, command: &[OsString]) {
         let again = self.again();
+        let left = self.left_by_a_crash();
         let first = self.command(command).filter(|_| again.is_none());
         if self.graphics.is_none() {
-            first.map(|command| self.started.run(command));
-            if let Some(again) = again {
-                again.run(&self.started);
+            let started = self.started.clone();
+            let run = move || {
+                end_programs(&left);
+                first.map(|command| started.run(command));
+                if let Some(again) = again {
+                    again.run(&started);
+                }
+            };
+            if self.follows_a_crash() {
+                std::thread::spawn(run);
+            } else {
+                run();
             }
             return;
         }
@@ -101,7 +113,12 @@ impl State {
             .collect();
         let names: Vec<String> = self.config.environment.keys().cloned().collect();
         let started = self.started.clone();
+        let follows_a_crash = self.follows_a_crash();
         std::thread::spawn(move || {
+            if follows_a_crash {
+                finish(systemctl(&["stop", TARGET]));
+                end_programs(&left);
+            }
             start_services(tell, &names);
             for command in programs {
                 started.run(command);
@@ -189,14 +206,29 @@ impl State {
     }
 }
 
+fn open_seat() -> Result<(LibSeatSession, LibSeatSessionNotifier), String> {
+    let start = Instant::now();
+    loop {
+        match LibSeatSession::new() {
+            Ok(opened) => return Ok(opened),
+            Err(_) if has_crashed() && start.elapsed() < PATIENCE => {
+                std::thread::sleep(SEAT_AGAIN);
+            }
+            Err(error) => {
+                return Err(format!(
+                    "the screen and the keyboard are not free, start it from the login screen or a console: {error}"
+                ));
+            }
+        }
+    }
+}
+
 pub fn run(command: Vec<OsString>) -> Result<Last, String> {
-    let (session, notifier) = LibSeatSession::new().map_err(|error| {
-        format!("the screen and the keyboard are not free, start it from the login screen or a console: {error}")
-    })?;
+    let (session, notifier) = open_seat()?;
     let mut events: EventLoop<'static, State> = EventLoop::try_new().map_err(text)?;
     let display: Display<State> = Display::new().map_err(text)?;
     let mut state = State::new(&events, display, SIZE.into(), 1.0)?;
-    let before = restart::before();
+    let before = restart::before()?;
     state.listen_like(before.as_ref())?;
     if let (Some(folder), Some(display)) = (control::folder(), state.socket.clone()) {
         state.offer_control(&folder, &display)?;
@@ -209,9 +241,9 @@ pub fn run(command: Vec<OsString>) -> Result<Last, String> {
     }
     state.start_x11(command);
     std::thread::spawn(font);
-    let ended = events.run(None, &mut state, State::refresh).map_err(text);
-    let last = state.last();
+    let ended = events.run(None, &mut state, State::refresh);
+    let last = state.last(ended);
     drop(state);
     end_services();
-    ended.map(|()| last)
+    Ok(last)
 }

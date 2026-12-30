@@ -1,4 +1,5 @@
 use crate::aside::HIDDEN;
+use crate::layouts::Way;
 use crate::state::State;
 use crate::tree::Area;
 use crate::windows::{Mode, Pane};
@@ -96,7 +97,7 @@ impl State {
         let (before, space, place) = (shown.window.clone(), shown.space, shown.stand());
         let had_focus = self.focused() == Some(&before);
         if let Some(space) = self.space_mut(space) {
-            space.tree.swap(&before, window);
+            space.tiles.replace(&before, window);
         }
         if let Some(pane) = self.pane_mut(&before) {
             pane.space = HIDDEN;
@@ -118,12 +119,37 @@ impl State {
         self.tabs.beside(&pane.window).cloned()
     }
 
-    pub fn next_tab(&mut self) {
-        let focused = self.focused().cloned();
-        let next = focused.and_then(|window| self.tabs.beside(&window).cloned());
-        if let Some(next) = next {
-            self.turn_to_tab(&next);
+    pub(crate) fn rows_of(&self, pane: &Pane) -> Vec<Window> {
+        let own = |window: &Window| match self.tabs.of(window) {
+            Some(group) => group.iter().map(|tab| tab.window.clone()).collect(),
+            None => vec![window.clone()],
+        };
+        let space = self.space(pane.space);
+        let space = space.filter(|space| pane.is_tiled() && space.tiles.way == Way::Tabbed);
+        match space {
+            Some(space) => space.tiles.order().iter().flat_map(own).collect(),
+            None => own(&pane.window),
         }
+    }
+
+    pub fn next_tab(&mut self) {
+        self.turn_tabs(1);
+    }
+
+    pub(crate) fn turn_tabs(&mut self, by: isize) -> bool {
+        let Some(pane) = self.focused().and_then(|window| self.pane(window)) else {
+            return false;
+        };
+        let rows = self.rows_of(pane);
+        let own = rows.iter().position(|window| *window == pane.window);
+        let count = rows.len().cast_signed();
+        if count < 2 {
+            return false;
+        }
+        let own = own.unwrap_or_default().cast_signed();
+        let next = (own + by).rem_euclid(count).unsigned_abs();
+        self.show(&rows[next]);
+        true
     }
 
     pub(crate) fn leave_tabs(&mut self, window: &Window) {
@@ -142,11 +168,11 @@ impl State {
             pane.space = space;
             pane.look.opens_again();
         }
-        if self.pane(window).is_some_and(Pane::is_tiled) {
+        if self.pane(window).is_some_and(Pane::is_in_tree) {
             let bounds = self.workarea(self.monitor_of(space));
             let gap = self.config.windows.gap;
             if let Some(space) = self.space_mut(space) {
-                space.tree.insert(window, Some(&next), bounds, gap);
+                space.tiles.insert(window, Some(&next), bounds, gap);
             }
         }
         self.show_on_output(window);
@@ -162,7 +188,10 @@ impl State {
             self.focus(Some(window));
             return;
         }
-        let Some(own) = self.pane(&window).filter(|pane| !pane.is_fullscreen) else {
+        let Some(own) = self
+            .pane(&window)
+            .filter(|pane| !pane.is_fullscreen && self.way_of(pane.space) != Way::Tabbed)
+        else {
             return;
         };
         let space = own.space;
@@ -170,19 +199,26 @@ impl State {
             |pane: &&Pane| pane.space == space && pane.window != window && !pane.is_fullscreen;
         let mut recent = self.recent.iter().rev();
         let target = recent.find_map(|known| self.pane(known).filter(is_target));
-        let Some(target) = target.map(|pane| pane.window.clone()) else {
+        if let Some(target) = target.map(|pane| pane.window.clone()) {
+            self.join(&target, &window);
+        }
+    }
+
+    pub(crate) fn join(&mut self, target: &Window, window: &Window) {
+        self.leave_tabs(window);
+        let Some(number) = self.pane(window).map(|pane| pane.space) else {
             return;
         };
-        if let Some(space) = self.space_mut(space) {
-            space.tree.remove(&window);
+        if let Some(space) = self.space_mut(number) {
+            space.tiles.remove(window);
         }
-        if let Some(pane) = self.pane_mut(&window) {
+        if let Some(pane) = self.pane_mut(window) {
             pane.space = HIDDEN;
             pane.aside = None;
         }
-        self.tabs.join(&target, &window);
-        self.turn_to_tab(&window);
-        self.focus(Some(window));
+        self.tabs.join(target, window);
+        self.turn_to_tab(window);
+        self.focus(Some(window.clone()));
     }
 
     pub(crate) fn tab_under(&self, at: Point<f64, Logical>) -> Option<Window> {
@@ -191,7 +227,8 @@ impl State {
             return None;
         }
         let highest = f64::from(monitor.area.loc.y);
-        let mut shown = self.panes.iter().filter(|pane| self.is_visible(pane));
+        let has_marks = |pane: &&Pane| pane.bar == 0 && self.is_visible(pane);
+        let mut shown = self.panes.iter().filter(has_marks);
         shown.find_map(|pane| {
             let tabs = self.tabs_of(pane);
             let marks = marks_above(pane.area.to_f64(), tabs.len(), highest);
@@ -214,6 +251,8 @@ pub(crate) struct Stand {
     pub base: Point<i32, Logical>,
     pub mode: Mode,
     pub is_fullscreen: bool,
+    pub is_stacked: bool,
+    pub is_large: bool,
     pub aside: Option<u64>,
     pub spot: Mark,
     pub frame: f64,

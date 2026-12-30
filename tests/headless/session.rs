@@ -65,7 +65,21 @@ impl Session {
         Self::start_with(screens, config, &[])
     }
 
+    pub fn start_watched(screens: &[&str], config: &str) -> Option<Self> {
+        let program = env!("CARGO_BIN_EXE_zestwm-watch");
+        Self::start_as(program, screens, config, &[])
+    }
+
     pub fn start_with(screens: &[&str], config: &str, own: &[(&str, &Path)]) -> Option<Self> {
+        Self::start_as(env!("CARGO_BIN_EXE_zestwm"), screens, config, own)
+    }
+
+    fn start_as(
+        program: &str,
+        screens: &[&str],
+        config: &str,
+        own: &[(&str, &Path)],
+    ) -> Option<Self> {
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
         let name = format!("zestwm-test-{}-{number}", std::process::id());
         let folder = std::env::temp_dir().join(name);
@@ -75,7 +89,7 @@ impl Session {
         let (bus_program, bus) = start_bus(&folder).unzip();
         let bus = bus.unwrap_or_default();
         let told = folder.join("messages");
-        let mut program = Command::new(env!("CARGO_BIN_EXE_zestwm"))
+        let mut program = Command::new(program)
             .arg("--headless")
             .args(screens)
             .env("XDG_RUNTIME_DIR", &folder)

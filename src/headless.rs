@@ -163,6 +163,7 @@ impl Headless {
             glow,
             ramp,
             profile: state.profile_on(name),
+            view: state.view_on(monitor),
         };
         let mut states = None;
         let elements = if finish.is_needed() {
@@ -297,7 +298,7 @@ pub fn run(screens: &[Wanted], file: PathBuf, command: Vec<OsString>) -> Result<
             .collect(),
     });
     state.offer_buffers(buffers)?;
-    let before = restart::before();
+    let before = restart::before()?;
     state.listen_like(before.as_ref())?;
     let name = state.socket.clone().unwrap_or_default();
     if let Some(folder) = control::folder() {
@@ -313,10 +314,10 @@ pub fn run(screens: &[Wanted], file: PathBuf, command: Vec<OsString>) -> Result<
     }
     state.start_x11(command);
     std::thread::spawn(font);
-    let ended = events.run(None, &mut state, State::refresh).map_err(text);
-    let last = state.last();
+    let ended = events.run(None, &mut state, State::refresh);
+    let last = state.last(ended);
     drop(state);
-    ended.map(|()| last)
+    Ok(last)
 }
 
 #[cfg(test)]

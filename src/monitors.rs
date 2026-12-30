@@ -1,7 +1,9 @@
 use crate::hdr::Glow;
+use crate::layouts::Tiles;
 use crate::looks::Switch;
+use crate::motion::Moving;
 use crate::state::State;
-use crate::tree::{Area, Direction, Tree, neighbour};
+use crate::tree::{Area, Direction, neighbour};
 use crate::windows::Pane;
 use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::element::solid::SolidColorBuffer;
@@ -48,6 +50,8 @@ pub struct Monitor {
     pub(crate) drawn: u64,
     pub(crate) spaces: Vec<u32>,
     pub(crate) switch: Option<Switch>,
+    pub(crate) zoom: Moving<f64>,
+    pub(crate) pointer_at: Point<f64, Logical>,
     pub(crate) glow: Option<Glow>,
     pub(crate) profile: String,
     global: GlobalId,
@@ -56,7 +60,7 @@ pub struct Monitor {
 pub struct Space {
     pub number: u32,
     pub home: Name,
-    pub tree: Tree<Window>,
+    pub tiles: Tiles<Window>,
 }
 
 impl Shown {
@@ -238,6 +242,8 @@ impl State {
                 .insert(monitor.name.clone(), monitor.space);
             self.forget_output(&monitor);
         }
+        let scales = shown.iter().map(|shown| shown.scale);
+        let is_rescaled = self.scale_x11(scales.fold(1.0, f64::max));
         for shown in &shown {
             if let Some(monitor) = self.monitor_mut(&shown.name) {
                 monitor.show(shown);
@@ -267,6 +273,8 @@ impl State {
                 drawn: 0,
                 spaces: Vec::new(),
                 switch: None,
+                zoom: Moving::still(1.0),
+                pointer_at: middle(shown.area),
                 glow: None,
                 profile: String::new(),
             };
@@ -285,6 +293,9 @@ impl State {
         self.jumps = true;
         self.arrange();
         self.jumps = false;
+        if is_rescaled {
+            self.fit_x11_windows();
+        }
         self.size_lock_screens();
         self.drop_captures();
         self.drop_ramps();
@@ -412,7 +423,7 @@ impl State {
         let space = Space {
             number,
             home: home.clone(),
-            tree: Tree::default(),
+            tiles: self.tiles_for(number),
         };
         self.spaces.insert(at, space);
     }
@@ -492,7 +503,7 @@ impl State {
             return;
         };
         let (from, is_fullscreen) = (pane.space, pane.is_fullscreen);
-        let is_tiled = pane.is_tiled();
+        let is_tiled = pane.is_in_tree();
         let gap = self.config.windows.gap;
         let bounds = self.workarea(self.monitor_of(number));
         let beside = self.last_tiled_in(number).cloned();
@@ -500,10 +511,10 @@ impl State {
             self.leave_fullscreen_in(number);
         }
         if let Some(space) = self.space_mut(from) {
-            space.tree.remove(window);
+            space.tiles.remove(window);
         }
         if is_tiled && let Some(space) = self.space_mut(number) {
-            space.tree.insert(window, beside.as_ref(), bounds, gap);
+            space.tiles.insert(window, beside.as_ref(), bounds, gap);
         }
         if let Some(pane) = self.pane_mut(window) {
             pane.space = number;
@@ -532,7 +543,10 @@ impl State {
         let from = self
             .focused()
             .filter(|window| self.pane(window).is_some_and(is_here));
-        let next = from.and_then(|from| neighbour(&areas, from, direction, &self.recent));
+        let next = from.and_then(|from| {
+            self.tab_towards(from, direction)
+                .or_else(|| neighbour(&areas, from, direction, &self.recent))
+        });
         if let Some(window) = next {
             self.focus(Some(window.clone()));
             self.bring_pointer_to(&window);
@@ -559,20 +573,23 @@ impl State {
                 .filter(|pane| pane.space == number && pane.is_tiled())
                 .map(|pane| (pane.window.clone(), pane.area))
                 .collect();
-            if let Some(other) = neighbour(&areas, &window, direction, &self.recent) {
+            let beside = self.tab_towards(&window, direction);
+            let beside = beside.or_else(|| neighbour(&areas, &window, direction, &self.recent));
+            if let Some(other) = beside {
                 if let Some(space) = self.space_mut(number) {
-                    space.tree.swap(&window, &other);
+                    space.tiles.swap(&window, &other);
                 }
                 self.arrange();
                 return;
             }
         }
-        let from = self.monitor_of(number).name.clone();
+        let (area, from) = (pane.area, self.monitor_of(number).name.clone());
         let next = self
             .monitor_towards(&from, direction)
             .and_then(|name| Some(self.monitor_named(&name)?.space));
         if let Some(number) = next {
             self.put_in_space(&window, number);
+            self.enter_from(&window, direction, area);
             self.arrange();
             self.focus(Some(window.clone()));
             self.bring_pointer_to(&window);

@@ -316,7 +316,8 @@ impl State {
         }
     }
 
-    pub(crate) fn tell_names_of(&self, surface: &WlSurface) {
+    pub(crate) fn tell_names_of(&mut self, surface: &WlSurface) {
+        self.redraw = true;
         let Some(pane) = self.pane_of(surface) else {
             return;
         };

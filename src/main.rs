@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
 use zestwm::restart::{self, Last};
-use zestwm::{config, headless, memory, nested, session};
+use zestwm::watched::CRASHED;
+use zestwm::{config, headless, memory, nested, session, watch};
 
 const USAGE: &str = "\
 usage: zestwm [COMMAND [ARGUMENT...]]
@@ -63,6 +64,7 @@ fn main() -> ExitCode {
     }
     memory::prepare();
     restart::prepare();
+    watch::prepare();
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -75,9 +77,14 @@ fn main() -> ExitCode {
     } else {
         session::run(command)
     };
+    if let Ok(Last::Failed(error)) = &ended {
+        eprintln!("zestwm: {error}");
+        return ExitCode::from(CRASHED);
+    }
     match ended.and_then(Last::run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            watch::forget();
             eprintln!("zestwm: {error}");
             ExitCode::FAILURE
         }

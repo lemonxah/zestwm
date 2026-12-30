@@ -182,13 +182,21 @@ impl Cursors {
         images.next().unwrap_or_else(arrow)
     }
 
-    pub fn default_image(&self) -> Image {
-        self.image(CursorIcon::Default, self.size)
+    pub fn size(&self) -> u32 {
+        self.size
     }
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn scaled(&self, scale: f64) -> u32 {
+        (f64::from(self.size) * scale).round().max(1.0) as u32
+    }
+
+    pub fn default_image(&self, scale: f64) -> Image {
+        self.image(CursorIcon::Default, self.scaled(scale))
+    }
+
     pub fn pointer(&self, icon: CursorIcon, scale: f64) -> Rc<Pointer> {
-        let wanted = (f64::from(self.size) * scale).round().max(1.0) as u32;
+        let wanted = self.scaled(scale);
         self.known
             .borrow_mut()
             .entry((icon.name(), wanted))

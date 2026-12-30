@@ -27,12 +27,13 @@ impl State {
         let (screen, bounds) = (monitor.area, self.workarea(monitor));
         self.leave_window(window);
         if let Some(space) = self.space_mut(number) {
-            space.tree.remove(window);
+            space.tiles.remove(window);
         }
         self.asides += 1;
         let order = self.asides;
         if let Some(pane) = self.pane_mut(window) {
             pane.is_fullscreen = false;
+            pane.tiles_again = pane.is_stacked && pane.is_in_tree();
             pane.float_in(bounds, screen);
             pane.aside = Some(order);
             pane.space = HIDDEN;
@@ -54,11 +55,24 @@ impl State {
         }
         let monitor = self.active_monitor();
         let (number, screen) = (monitor.space, monitor.area);
+        let bounds = self.workarea(monitor);
+        let gap = self.config.windows.gap;
         self.open_space(number);
+        let beside = self.last_tiled_in(number).cloned();
+        let mut tiles_again = false;
         if let Some(pane) = self.pane_mut(window) {
             pane.space = number;
             pane.look.opens_again();
-            pane.put_in_the_middle_of(screen);
+            tiles_again = std::mem::take(&mut pane.tiles_again);
+            if tiles_again {
+                pane.mode = Mode::Tiled;
+                pane.aside = None;
+            } else {
+                pane.put_in_the_middle_of(screen);
+            }
+        }
+        if let Some(space) = self.space_mut(number).filter(|_| tiles_again) {
+            space.tiles.insert(window, beside.as_ref(), bounds, gap);
         }
         self.show_on_output(window);
         self.arrange();

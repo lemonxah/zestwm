@@ -20,6 +20,7 @@ pub struct Rule {
     pub fullscreen: Option<bool>,
     pub focus: Option<bool>,
     pub aside: Option<bool>,
+    pub bar: Option<bool>,
     pub blur: Option<bool>,
     pub tearing: Option<bool>,
     pub opacity: Option<i32>,
@@ -132,6 +133,7 @@ impl Rule {
             answer("fullscreen", "Fullscreen", self.fullscreen),
             answer("focus", "Focus when it opens", self.focus),
             answer("aside", "Put aside when it opens", self.aside),
+            answer("bar", "Title bar in stacked mode", self.bar),
             answer("blur", "Blur behind it", self.blur),
             text("opacity", "Opacity", &opacity).help("10 to 100 percent."),
             answer("tearing", "Tearing in fullscreen", self.tearing),
@@ -177,6 +179,7 @@ impl Rule {
             found.fullscreen = rule.fullscreen.or(found.fullscreen);
             found.focus = rule.focus.or(found.focus);
             found.aside = rule.aside.or(found.aside);
+            found.bar = rule.bar.or(found.bar);
             found.blur = rule.blur.or(found.blur);
             found.tearing = rule.tearing.or(found.tearing);
             found.opacity = rule.opacity.or(found.opacity);

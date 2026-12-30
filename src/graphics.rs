@@ -734,6 +734,7 @@ impl Graphics {
         let Some(monitor) = state.monitor_named(name) else {
             return Ok(None);
         };
+        finish.view = state.view_on(monitor);
         let elements = state.elements(renderer, monitor, Viewer::Screen);
         let is_fullscreen = !state.is_locked() && state.fullscreen_in(monitor.space).is_some();
         let Some(head) = board.heads.iter_mut().find(|head| head.name == *name) else {

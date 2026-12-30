@@ -1,6 +1,7 @@
 use crate::binds::{Action, Shortcut};
 use crate::config;
 use crate::icons::icon_of;
+use crate::layouts::{Layout, Way};
 use crate::monitors::keep_inside;
 use crate::picker::Wish;
 use crate::settings;
@@ -47,6 +48,13 @@ pub fn folder() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|folder| Path::new(&folder).join("zestwm"))
 }
 
+pub(crate) fn make_folder(folder: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+}
+
 fn socket_in(folder: &Path, display: &OsStr) -> PathBuf {
     let mut name = display.to_owned();
     name.push(".sock");
@@ -89,11 +97,7 @@ fn numbers<const N: usize>(words: &[String]) -> Result<[i32; N], String> {
 
 impl State {
     pub fn offer_control(&mut self, folder: &Path, display: &OsStr) -> Result<(), String> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)
-            .map_err(text)?;
+        make_folder(folder).map_err(text)?;
         let path = socket_in(folder, display);
         let _ = fs::remove_file(&path);
         let listener = UnixListener::bind(&path).map_err(text)?;
@@ -317,6 +321,14 @@ impl State {
             }
             ["scroll", steps] => self.turn_wheel(number(steps)?, now),
             ["key", name] => self.strike(name)?,
+            ["hold", name] => {
+                let codes = self.codes_for(name)?;
+                self.hold(&codes);
+            }
+            ["let-go", name] => {
+                let codes = self.codes_for(name)?;
+                self.let_go(&codes);
+            }
             ["type", text] => {
                 for letter in text.chars() {
                     self.strike(&xkb::keysym_get_name(xkb::utf32_to_keysym(letter.into())))?;
@@ -383,6 +395,28 @@ impl State {
                 self.move_to_space(&window, number);
                 Ok(())
             }
+            ("mode" | "layout", [name, rest @ ..]) if rest.len() < 2 => {
+                let number = match rest.first() {
+                    Some(number) => space_number(number)?,
+                    None => self.active_monitor().space,
+                };
+                self.open_space(number);
+                match (action, Way::named(name), Layout::named(name)) {
+                    ("mode", Some(way), _) => self.set_way(number, way),
+                    ("layout", _, Some(layout)) => self.set_layout(number, layout),
+                    _ => return Err(format!("{name} is not known")),
+                }
+                Ok(())
+            }
+            ("zoom", [wanted]) => {
+                let zoom: f64 = wanted
+                    .parse()
+                    .ok()
+                    .filter(|zoom| (1.0..=16.0).contains(zoom))
+                    .ok_or_else(|| format!("{wanted} is not a number from 1 to 16"))?;
+                self.zoom_to(zoom);
+                Ok(())
+            }
             ("map-device", [name, screen]) => self.map_device(name, screen),
             ("focus-monitor", [name]) => {
                 let monitor = self.monitor_named(name);
@@ -395,7 +429,7 @@ impl State {
             ("move", [id, place @ ..]) => {
                 let window = self.window_with(id)?;
                 let [x, y] = numbers(place)?;
-                let size = self.pane(&window).map(|pane| pane.area.size);
+                let size = self.pane(&window).map(|pane| pane.floating().size);
                 floats(self.place(&window, Area::new((x, y).into(), size.unwrap_or_default())))
             }
             ("resize", [id, size @ ..]) => {
@@ -423,6 +457,10 @@ impl State {
                     (Action::PutAside, [id]) => {
                         let window = self.window_with(id)?;
                         self.put_aside(&window);
+                    }
+                    (Action::Maximise, [id]) => {
+                        let window = self.window_with(id)?;
+                        self.maximise(&window, None);
                     }
                     (Action::Float, [id]) => {
                         let window = self.window_with(id)?;
@@ -453,6 +491,7 @@ impl State {
             "x11": pane.window.is_x11(),
             "floating": pane.mode == Mode::Floating,
             "fullscreen": pane.is_fullscreen,
+            "maximised": pane.fills_the_screen(),
             "focused": self.focused() == Some(&pane.window),
             "workspace": space,
             "monitor": *self.monitor_of(space).name,
@@ -526,6 +565,7 @@ impl State {
                     "on": !self.is_dark,
                     "main": monitor.name == *main,
                     "hdr": monitor.glow.is_some(),
+                    "zoom": monitor.zoom.end(),
                     "tearing": self.graphics.as_ref().is_some_and(|own| own.tears_on(&monitor.name)),
                     "gamma": self.way_of_ramp_on(&monitor.name),
                     "focused": monitor.name == *active,
@@ -545,6 +585,8 @@ impl State {
                     "windows": windows.count(),
                     "last": self.newest_in(space.number).map(|pane| pane.id),
                     "visible": self.is_shown(space.number),
+                    "mode": space.tiles.way.name(),
+                    "layout": space.tiles.layout.name(),
                     "fullscreen": self.fullscreen_in(space.number).is_some(),
                 })
             })

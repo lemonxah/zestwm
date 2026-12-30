@@ -108,6 +108,7 @@ impl SessionLockHandler for State {
             covered: HashSet::new(),
             screens: Vec::new(),
         });
+        self.keep_the_lock();
         if !self.shows_frames() {
             self.confirm_lock();
         }
