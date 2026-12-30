@@ -106,7 +106,7 @@ pub(crate) fn page(config: &Config) -> Page {
     ];
     let note = "The look of windows and title bars. A theme is a stylesheet such as ocean.css, or a folder with style.css, theme.toml and pictures, in ~/.config/zestwm/themes.";
     Page::new(
-        "Themes",
+        "Appearance",
         vec![
             Group::new("", vec![preview(PREVIEW)]),
             Group::new("Theme", theme).note(note),

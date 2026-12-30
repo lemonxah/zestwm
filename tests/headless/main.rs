@@ -5,6 +5,7 @@ mod drops;
 mod modes;
 mod pointers;
 mod previews;
+mod recording;
 mod restart;
 mod session;
 mod sheets;

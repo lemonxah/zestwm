@@ -71,6 +71,16 @@ impl Button {
         self
     }
 
+    pub fn undoes(mut self) -> Self {
+        self.undoes = true;
+        self
+    }
+
+    pub fn closes(mut self) -> Self {
+        self.closes = true;
+        self
+    }
+
     pub fn sets(mut self, field: &str, value: &str) -> Self {
         self.sets = Some(Sets {
             id: field.into(),
@@ -88,6 +98,11 @@ impl Input {
 
     pub fn tall(mut self) -> Self {
         self.tall = true;
+        self
+    }
+
+    pub fn keys(mut self) -> Self {
+        self.keys = true;
         self
     }
 
@@ -217,6 +232,10 @@ impl Group {
 }
 
 impl Page {
+    pub fn last(self) -> Self {
+        Self { last: true, ..self }
+    }
+
     pub fn new(title: &str, groups: Vec<Group>) -> Self {
         Self {
             title: title.into(),
@@ -255,6 +274,7 @@ impl Field {
             at_once: false,
             spread: false,
             drawn: false,
+            keys: false,
             second: None,
             kind,
         }
@@ -271,6 +291,11 @@ impl Field {
 
     pub fn hint(mut self, hint: &str) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn keys(mut self) -> Self {
+        self.keys = true;
         self
     }
 

@@ -21,6 +21,8 @@ pub struct Page {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
     #[serde(default)]
     pub groups: Vec<Group>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -29,6 +31,8 @@ pub struct Page {
     pub picker: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub columns: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Button>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +227,8 @@ pub struct Field {
     pub spread: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drawn: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keys: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second: Option<String>,
     #[serde(flatten)]
@@ -337,6 +343,8 @@ pub struct Input {
     pub hint: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tall: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keys: bool,
     #[serde(default)]
     pub value: String,
     #[serde(default)]
@@ -451,6 +459,10 @@ pub struct Button {
     pub opens: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sends: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closes: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undoes: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sets: Option<Sets>,
     #[serde(default)]

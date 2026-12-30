@@ -111,7 +111,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 use zestshell_settings_protocol::service::Tell;
 
@@ -273,6 +273,7 @@ pub struct State {
     pub(crate) awake: Vec<WlSurface>,
     pub(crate) socket: Option<OsString>,
     pub(crate) picker: Option<Picker>,
+    pub(crate) recorder: Option<mpsc::Sender<Option<String>>>,
     pub(crate) picks: u64,
     pub(crate) started: Started,
     pub(crate) shutdown: Option<Shutdown>,
@@ -459,6 +460,7 @@ impl State {
             awake: Vec::new(),
             socket: None,
             picker: None,
+            recorder: None,
             picks: 0,
             started: Started::default(),
             shutdown: None,

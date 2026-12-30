@@ -31,6 +31,7 @@ enum Wanted {
     Shortcut(Shortcut),
     Repeated(Shortcut),
     OnLens(Keysym, bool),
+    Recorded(Keys),
     Console(u32),
     Registered(String),
     Over(String),
@@ -184,6 +185,10 @@ impl State {
             if state_.is_locked() && !is_media && !is_allowed {
                 return FilterResult::Forward;
             }
+            if state_.recorder.is_some() {
+                state_.swallowed.insert(code);
+                return FilterResult::Intercept(keys.map(Wanted::Recorded));
+            }
             if state_.picker.is_some() {
                 state_.swallowed.insert(code);
                 return FilterResult::Intercept(key.map(|key| Wanted::OnLens(key, held.shift)));
@@ -219,10 +224,21 @@ impl State {
                 self.repeat(shortcut);
             }
             Some(Wanted::OnLens(key, is_far)) => self.key_on_lens(key, is_far),
+            Some(Wanted::Recorded(keys)) => self.record(keys),
             Some(Wanted::Console(number)) => self.show_console(number),
             Some(Wanted::Registered(name)) => self.press_registered(&name, time),
             Some(Wanted::Over(name)) => self.release_registered(&name, time),
             None => {}
+        }
+    }
+
+    fn record(&mut self, keys: Keys) {
+        let is_cancelled = keys.is_cancel();
+        if !is_cancelled && (keys.is_modifier() || keys.are_for_writing()) {
+            return;
+        }
+        if let Some(recorder) = self.recorder.take() {
+            let _ = recorder.send((!is_cancelled).then(|| keys.to_string()));
         }
     }
 

@@ -4,9 +4,14 @@ use crate::config::{
     GAPS, NOISES, OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS, SHADOW_RANGES, SPEEDS,
     Switching,
 };
+use crate::control::names;
 use crate::devices;
 use crate::displays::{self, Shared};
 use crate::layouts::{Layout, Way};
+use crate::lists::{
+    APPS, COMMANDS, DEVICES, EFFECTS, ENVIRONMENT, LAYOUTS, LISTS, LOCKED, Listed, OVER, PLAIN,
+    REPEATED, SHORTCUTS, STARTUP, Told, WINDOWS, group_of, removed_words, sent_words, texts,
+};
 use crate::motion::Curve;
 use crate::picker::{Format, SIZES, ZOOMS};
 use crate::portal::{self, Portal};
@@ -25,44 +30,23 @@ use smithay::reexports::calloop::channel::{self, Event, Sender};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 use zbus::Connection;
 use zestshell_settings_protocol::service::{Answer, Provider, Tell, serve};
 use zestshell_settings_protocol::{
-    Changes, Choice, Description, Draw, Drawn, Field, Group, Kind, PROTOCOL, Page,
+    Button, Changes, Choice, Description, Draw, Drawn, Field, Group, Kind, PROTOCOL, Page, Pressed,
+    Record, joined,
 };
 
 const SETTINGS: &str = "zestshell-settings";
 const WORKSPACES: &str = "workspaces.";
 const NAME: &str = "org.zest.Wm";
-const COMMANDS: Listed = Listed {
-    table: "commands.",
-    name: "new.keys",
-    value: "new.command",
-    wants: "a new shortcut needs keys and a command",
-};
-const STARTUP: Listed = Listed {
-    table: "startup.",
-    name: "new.name",
-    value: "new.program",
-    wants: "a new program needs a name and a command",
-};
-const RULES: Listed = Listed {
-    table: "rules.",
-    name: "new.app",
-    value: "new.workspace",
-    wants: "a new rule needs an app and a workspace",
-};
-const ENVIRONMENT: Listed = Listed {
-    table: "environment.",
-    name: "new.variable",
-    value: "new.value",
-    wants: "a new variable needs a name and a value",
-};
-const LISTS: [Listed; 4] = [COMMANDS, STARTUP, RULES, ENVIRONMENT];
 const EXAMPLE: [u8; 3] = [0, 217, 251];
+const CAN_UNDO: [Told; 6] = [SHORTCUTS, APPS, rules::RULES, WINDOWS, EFFECTS, DEVICES];
 const UNDONE_AFTER: Duration = Duration::from_secs(20);
+const LONGEST_RECORD: Duration = Duration::from_secs(15);
+const APPS_PATIENCE: Duration = Duration::from_millis(500);
 const PATIENCE: Duration = Duration::from_secs(5);
 const MOST_TRIES: u32 = 40;
 const PAUSE: Duration = Duration::from_millis(40);
@@ -78,14 +62,6 @@ const OF_THE_LOOK: [&str; 8] = [
     "panels.",
 ];
 
-#[derive(Clone, Copy)]
-struct Listed {
-    table: &'static str,
-    name: &'static str,
-    value: &'static str,
-    wants: &'static str,
-}
-
 pub(crate) enum Message {
     Reload,
     Registered,
@@ -93,6 +69,14 @@ pub(crate) enum Message {
     Tell(Tell),
     Open(Opener),
     Draw(Box<Wish>, mpsc::Sender<Result<Sample, String>>),
+    Apps(mpsc::Sender<Vec<String>>),
+    Record(Option<mpsc::Sender<Option<String>>>),
+}
+
+struct Undo {
+    told: Told,
+    before: String,
+    after: String,
 }
 
 pub struct Settings {
@@ -101,28 +85,16 @@ pub struct Settings {
     registered: Registered,
     undone_after: Duration,
     sender: Option<Sender<Message>>,
+    undo: Option<Undo>,
 }
 
 fn range((min, max): (i32, i32), step: i32) -> (f64, f64, f64) {
     (min.into(), max.into(), step.into())
 }
 
-impl Listed {
-    fn id(self, name: &str) -> String {
-        format!("{}{name}", self.table)
-    }
-
-    fn fields<V: ToString>(self, entries: &BTreeMap<String, V>) -> Vec<Field> {
-        let field = |(name, value): (&String, &V)| {
-            Field::text(&self.id(name), name, &value.to_string(), "")
-        };
-        entries.iter().map(field).collect()
-    }
-}
-
 pub(crate) fn is_listed(id: &str) -> bool {
     LISTS.iter().any(|list| id.starts_with(list.table))
-        || [devices::ID, rules::TABLE, WORKSPACES]
+        || [devices::ID, rules::TABLE, rules::SIMPLE, WORKSPACES]
             .iter()
             .any(|table| id.starts_with(table))
 }
@@ -142,7 +114,8 @@ fn app_shortcuts(config: &Config, registered: &Registered) -> Vec<Group> {
             &own.asked.label,
             keys.map_or("", String::as_str),
             "",
-        );
+        )
+        .keys();
         let field = match spelled(&own.asked.suggested) {
             Some(suggested) => field.help(format!("Suggested: {suggested}")),
             None => field,
@@ -156,7 +129,9 @@ fn app_shortcuts(config: &Config, registered: &Registered) -> Vec<Group> {
         }
         let (app, id) = name.split_once(':').unwrap_or(("", name));
         let id_of_field = format!("{}{name}", registered::TABLE);
-        let field = Field::text(&id_of_field, id, keys, "").help("The program is not running.");
+        let field = Field::text(&id_of_field, id, keys, "")
+            .keys()
+            .help("The program is not running.");
         apps.entry(title_of(app)).or_default().push(field);
     }
     let groups = apps.into_iter().map(|(app, fields)| {
@@ -174,20 +149,33 @@ fn shortcuts(config: &Config, registered: &Registered) -> Page {
             config.keys_of(action),
             action.usual(),
         )
+        .keys()
     });
-    let new = vec![
-        Field::text(COMMANDS.name, "Keys", "", "").help("Such as Super+E."),
-        Field::text(COMMANDS.value, "Command", "", ""),
-    ];
     let groups = vec![
-        Group::new("Windows", actions.collect())
+        COMMANDS.group("Programs", config),
+        Group::new("Windows and workspaces", actions.collect())
             .note("Super, Alt, Ctrl, Shift and a key, with + between them. Empty turns it off."),
-        Group::new("Programs", COMMANDS.fields(&config.commands))
-            .note("An empty command removes the shortcut."),
-        Group::new("Add a program", new),
     ];
     let groups = groups.into_iter().chain(app_shortcuts(config, registered));
-    listed("Shortcuts", groups.collect())
+    let last = [
+        group_of(REPEATED, config),
+        group_of(LOCKED, config),
+        Group::new("Remote desktops", uses_of_shortcuts(config)),
+    ];
+    listed(SHORTCUTS.page, groups.chain(last).collect())
+}
+
+fn uses_of_shortcuts(config: &Config) -> Vec<Field> {
+    let (own, usual) = (&config.keyboard, config::Keyboard::default());
+    vec![
+        Field::toggle(
+            "keyboard.programs-take-shortcuts",
+            "Programs may take all shortcuts",
+            own.programs_take_shortcuts,
+            usual.programs_take_shortcuts,
+        )
+        .help("Remote desktops and virtual machines ask for this while they have the focus. A shortcut on this page takes them back."),
+    ]
 }
 
 fn number(id: &str, label: &str, (own, usual): (i32, i32), range: (f64, f64, f64)) -> Field {
@@ -284,8 +272,9 @@ fn windows(config: &Config) -> Page {
         Group::new("Colour gradient", gradient(config))
             .note("The border with focus goes from its own colour over the middle to the end."),
         Group::new("Use", use_of),
+        group_of(OVER, config),
     ];
-    Page::new("Windows", groups)
+    Page::new(WINDOWS.page, groups)
 }
 
 fn layouts(config: &Config) -> Page {
@@ -322,11 +311,11 @@ fn layouts(config: &Config) -> Page {
         )
     });
     let groups = vec![
-        Group::new("All workspaces", start)
+        Group::new("Layout", start)
             .note("What a workspace starts with. Shortcuts change it until the session ends."),
-        Group::new("Single workspaces", spaces.collect()),
+        Group::new("Layout of single workspaces", spaces.collect()),
     ];
-    Page::new("Layout", groups)
+    Page::new("Workspaces", groups)
 }
 
 fn gradient(config: &Config) -> Vec<Field> {
@@ -447,23 +436,14 @@ fn effects(config: &Config) -> Page {
         )
         .unit("%"),
     ];
-    let panels = vec![
-        Field::text(
-            "panels.plain",
-            "Panels without effects",
-            &config.panels.plain,
-            &config::Panels::default().plain,
-        )
-        .help("Names of panels that get no blur and no animation, separated by commas."),
-    ];
     let groups = vec![
         Group::new("", vec![themes::preview(themes::EFFECTS)]),
         Group::new("Shadows", shadows),
         Group::new("Glow", glow(config)),
         Group::new("Blur", blur),
-        Group::new("Panels", panels),
+        group_of(PLAIN, config),
     ];
-    Page::new("Effects", groups)
+    Page::new(EFFECTS.page, groups)
 }
 
 fn animations(config: &Config) -> Page {
@@ -531,8 +511,11 @@ fn animations(config: &Config) -> Page {
         ),
     ];
     Page::new(
-        "Animations",
-        vec![Group::new("", all), Group::new("Kinds", kinds)],
+        "Effects",
+        vec![
+            Group::new("Animations", all),
+            Group::new("Kinds of animations", kinds),
+        ],
     )
 }
 
@@ -543,10 +526,6 @@ fn colour(id: &str, label: &str, value: &str, usual: &str) -> Field {
 fn keyboard(config: &Config) -> Page {
     let (own, usual) = (&config.keyboard, config::Keyboard::default());
     let fields = vec![
-        Field::text("keyboard.layout", "Layout", &own.layout, "")
-            .help("Codes such as us, de or za, separated by commas. Empty is us."),
-        Field::text("keyboard.variant", "Variant", &own.variant, "")
-            .help("Such as intl, one for each layout."),
         Field::text("keyboard.options", "Options", &own.options, "")
             .help("Such as grp:alt_shift_toggle to change the layout or caps:escape."),
         Field::number(
@@ -564,31 +543,11 @@ fn keyboard(config: &Config) -> Page {
             usual.repeat_rate.into(),
             range(RATES, 1),
         ),
-        Field::text(
-            "keyboard.repeated-shortcuts",
-            "Shortcuts that repeat",
-            &own.repeated_shortcuts,
-            "",
-        )
-        .help("They repeat while the keys are held. Such as Super+F11, Super+F12."),
-        Field::text(
-            "keyboard.locked-shortcuts",
-            "Shortcuts for the lock screen",
-            &own.locked_shortcuts,
-            "",
-        )
-        .help("They also work while the screen is locked. Media keys always do."),
-        Field::toggle(
-            "keyboard.programs-take-shortcuts",
-            "Programs may take all shortcuts",
-            own.programs_take_shortcuts,
-            usual.programs_take_shortcuts,
-        )
-        .help("Remote desktops and virtual machines ask for this while they have the focus. A shortcut on the Shortcuts page takes them back."),
         Field::text("keyboard.bell", "Command for the bell", &own.bell, "")
             .help("Runs when a program rings the bell, such as canberra-gtk-play -i bell."),
     ];
-    Page::new("Keyboard", vec![Group::new("", fields)])
+    let groups = vec![group_of(LAYOUTS, config), Group::new("Keyboard", fields)];
+    Page::new(DEVICES.page, groups)
 }
 
 fn pointer(config: &Config) -> Page {
@@ -642,51 +601,19 @@ fn pointer(config: &Config) -> Page {
             usual.zoom_wheel,
         ),
     ];
-    Page::new("Mouse", vec![Group::new("", fields)])
-}
-
-fn startup(config: &Config) -> Page {
-    let new = vec![
-        Field::text(STARTUP.name, "Name", "", "").help("Such as bar."),
-        Field::text(STARTUP.value, "Command", "", ""),
-    ];
-    let variable = vec![
-        Field::text(ENVIRONMENT.name, "Name", "", "").help("Such as QT_QPA_PLATFORMTHEME."),
-        Field::text(ENVIRONMENT.value, "Value", "", ""),
-    ];
-    let groups = vec![
-        Group::new("Programs", STARTUP.fields(&config.startup))
-            .note("They start with the session. An empty command removes the program."),
-        Group::new("Add a program", new),
-        Group::new("Environment", ENVIRONMENT.fields(&config.environment))
-            .note("Programs started from now on get these variables. Empty removes the variable."),
-        Group::new("Add a variable", variable),
-    ];
-    listed("Startup", groups)
+    Page::new(DEVICES.page, vec![Group::new("Mouse and touchpad", fields)])
 }
 
 fn apps(config: &Config) -> Page {
-    let new = vec![
-        Field::text(RULES.name, "App", "", "")
-            .help("The class that zwmctl clients shows, such as discord."),
-        Field::text(RULES.value, "Workspace", "", "").help("Such as 7."),
-    ];
-    let fullscreen = vec![
-        Field::text(
-            "windows.over-fullscreen",
-            "Apps that open windows above themselves",
-            &config.windows.over_fullscreen,
-            &config::Windows::default().over_fullscreen,
-        )
-        .help("While the app is in fullscreen, its new windows float above it. Classes from zwmctl clients, separated by commas."),
-    ];
     let groups = vec![
-        Group::new("Workspaces of apps", RULES.fields(&config.rules))
-            .note("New windows of the app open there. An empty workspace removes the rule."),
-        Group::new("Add an app", new),
-        Group::new("Fullscreen", fullscreen),
+        STARTUP
+            .group("Start with the session", config)
+            .note("Commands that run when the session starts."),
+        ENVIRONMENT
+            .group("Environment variables", config)
+            .note("Programs started from now on get these."),
     ];
-    listed("Apps", groups)
+    listed(APPS.page, groups)
 }
 
 fn picker(config: &Config) -> Page {
@@ -717,10 +644,15 @@ fn picker(config: &Config) -> Page {
         )
         .unit("px"),
     ];
-    Page::new("Colour picker", vec![Group::new("", fields)])
+    Page::new("Screenshots", vec![Group::new("Colour picker", fields)]).last()
 }
 
-fn pages(config: &Config, shared: &Shared, registered: &Registered) -> Vec<Page> {
+fn pages(
+    config: &Config,
+    shared: &Shared,
+    registered: &Registered,
+    open_apps: &[String],
+) -> Vec<Page> {
     let (look, _) = Look::of(config);
     let screens = shared.screens();
     let displays = config.displays.page(&screens, shared.is_tried());
@@ -738,14 +670,9 @@ fn pages(config: &Config, shared: &Shared, registered: &Registered) -> Vec<Page>
         keyboard(config),
         pointer(config),
     ];
-    let last = [
-        startup(config),
-        apps(config),
-        rules::page(&config.window),
-        picker(config),
-    ];
+    let last = [apps(config), rules::page(config, open_apps), picker(config)];
     let first = displays.into_iter().chain(others);
-    let mut all: Vec<Page> = first.chain(placed).chain(last).collect();
+    let mut all = joined(first.chain(placed).chain(last).collect());
     let (uses, usual) = (look.uses(), themes::uses_of_the_theme(config));
     let fields = all.iter_mut().flat_map(|page| &mut page.groups);
     for field in fields.flat_map(|group| &mut group.fields) {
@@ -770,12 +697,29 @@ pub fn values(
     shared: &Shared,
     registered: &Registered,
 ) -> impl Iterator<Item = Value> {
-    pages(config, shared, registered)
-        .into_iter()
-        .flat_map(|page| page.groups)
-        .flat_map(|group| group.fields)
-        .filter(|field| !field.id.starts_with("new.") && !matches!(field.kind, Kind::Action { .. }))
-        .map(|field| json!({"id": field.id, "value": field.value, "usual": field.usual}))
+    let pages = pages(config, shared, registered, &[]);
+    let fields = pages.iter().flat_map(Page::fields);
+    let has_value = |field: &&Field| {
+        !matches!(field.kind, Kind::Action { .. } | Kind::Form { .. })
+            && rules::simple_app(&field.id).is_none()
+    };
+    let fields = fields
+        .filter(has_value)
+        .map(|field| json!({"id": field.id, "value": field.value, "usual": field.usual}));
+    let entry = |id: String, value: &str| json!({"id": id, "value": value, "usual": ""});
+    let mut values: Vec<Value> = fields.collect();
+    for list in LISTS {
+        let entries = list.entries(config).iter();
+        values.extend(entries.map(|(name, value)| entry(list.id(name), value)));
+    }
+    let texts = texts(config);
+    values
+        .extend(texts.map(|(id, value, usual)| json!({"id": id, "value": value, "usual": usual})));
+    let simple = config.rules.iter();
+    values.extend(
+        simple.map(|(app, space)| entry(format!("{}{app}", rules::SIMPLE), &space.to_string())),
+    );
+    values.into_iter()
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -796,14 +740,7 @@ fn listed_value(id: &str, text: &str) -> Result<toml_edit::Value, String> {
     if id.starts_with(rules::TABLE) {
         return rules::value_of(id, text);
     }
-    if !id.starts_with(RULES.table) {
-        return Ok(text.into());
-    }
-    let number: Result<u32, _> = text.trim().parse();
-    match number {
-        Ok(number) if number > 0 => Ok(i64::from(number).into()),
-        _ => Err(format!("{text} is not the number of a workspace")),
-    }
+    Ok(text.into())
 }
 
 fn with_effects(text: &str, wanted: &Changes) -> Result<String, String> {
@@ -872,6 +809,20 @@ fn drawn(sender: &Sender<Message>, wish: &Wish) -> Result<Value, String> {
     serde_json::to_value(drawn).map_err(text)
 }
 
+fn recorded(sender: &Sender<Message>) -> Result<Value, String> {
+    let (answer, answers) = mpsc::channel();
+    sender.send(Message::Record(Some(answer))).map_err(text)?;
+    let keys = match answers.recv_timeout(LONGEST_RECORD) {
+        Ok(keys) => keys,
+        Err(RecvTimeoutError::Timeout) => {
+            sender.send(Message::Record(None)).map_err(text)?;
+            None
+        }
+        Err(RecvTimeoutError::Disconnected) => None,
+    };
+    serde_json::to_value(Pressed { keys }).map_err(text)
+}
+
 fn is_same(one: &Value, other: &Value) -> bool {
     one == other || one.is_number() && one.as_f64() == other.as_f64()
 }
@@ -884,6 +835,7 @@ impl Settings {
             registered,
             undone_after: UNDONE_AFTER,
             sender: None,
+            undo: None,
         }
     }
 
@@ -901,7 +853,7 @@ impl Settings {
             }
             changes.insert(themes::NAME.into(), option.as_str().into());
         }
-        let description = self.describe();
+        let description = self.known(&[]);
         let wanted = description.settled(changes)?;
         let own = wanted.iter().map(|(id, value)| {
             let is_effect = Uses::NAMES.contains(&id.as_str());
@@ -944,10 +896,14 @@ impl Settings {
             let _ = sender.send(message);
         }
     }
-}
 
-impl Provider for Settings {
-    fn describe(&mut self) -> Description {
+    fn open_apps(&self) -> Vec<String> {
+        let (answer, answers) = mpsc::channel();
+        self.send(Message::Apps(answer));
+        answers.recv_timeout(APPS_PATIENCE).unwrap_or_default()
+    }
+
+    fn known(&self, open_apps: &[String]) -> Description {
         let (config, problem) = match self.load() {
             Ok(config) => (config, None),
             Err(error) => (
@@ -955,47 +911,97 @@ impl Provider for Settings {
                 Some(format!("{}: {error}", self.file.display())),
             ),
         };
+        let mut pages = pages(&config, &self.displays, &self.registered, open_apps);
+        let now = config::written(&self.file).unwrap_or_default();
+        let undo = self.undo.as_ref().filter(|undo| undo.after == now);
+        for page in &mut pages {
+            let told = CAN_UNDO.iter().find(|told| told.page == page.title);
+            page.buttons.extend(told.map(|told| {
+                let can = undo.is_some_and(|undo| undo.told.undo == told.undo);
+                Button::new(told.undo, "Undo").undoes().only_if(can)
+            }));
+        }
         Description {
             protocol: PROTOCOL,
             problem,
-            pages: pages(&config, &self.displays, &self.registered),
+            pages,
         }
+    }
+
+    fn keep(&mut self, told: Option<Told>, before: String, after: String) -> Result<(), String> {
+        if after != before {
+            config::save(&self.file, &after).map_err(text)?;
+            if let Some(told) = told {
+                self.undo = Some(Undo {
+                    told,
+                    before,
+                    after,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn sent(&self, wanted: &mut Changes) -> Result<(Vec<Change>, Option<Told>), String> {
+        let is_form = |value: &Value| value.is_object();
+        let config = self.load()?;
+        let mut changes = Vec::new();
+        let mut last = None;
+        for (id, form) in wanted.extract_if(.., |_, value| is_form(value)) {
+            if let Some(words) = sent_words(&config, &id, &form) {
+                let (own, told) = words?;
+                changes.extend(own);
+                last = Some(told);
+                continue;
+            }
+            let list = LISTS
+                .into_iter()
+                .find(|list| list.new == id || id.starts_with(list.table));
+            let (own, told) = match list {
+                Some(list) => (list.sent(&config, &id, &form)?, list.told),
+                None => (rules::sent(&config, &form)?, rules::RULES),
+            };
+            changes.extend(own);
+            last = Some(told);
+        }
+        let of_simple = |id: &String| rules::simple_app(id).is_some();
+        let own = wanted.extract_if(.., |id, _| of_simple(id));
+        let own = own.map(|(id, value)| (id, value.as_str().unwrap_or_default().to_owned()));
+        changes.extend(rules::of_simple(&config, &own.collect())?);
+        Ok((changes, last))
+    }
+
+    fn remove(&mut self, id: &str) -> Result<(), String> {
+        let config = self.load()?;
+        let of_list = |list: Listed| Some((vec![list.removed(&config, id)?], list.told));
+        let removed = LISTS.into_iter().find_map(of_list);
+        let of_rules = || Some((vec![rules::removed(&config, id)?], rules::RULES));
+        let removed = removed.or_else(of_rules);
+        let removed = removed.or_else(|| removed_words(&config, id));
+        let (changes, told) = removed.ok_or_else(|| format!("{id} is not known"))?;
+        let before = config::written(&self.file).map_err(text)?;
+        let after = config::changed(&before, &changes)?;
+        self.keep(Some(told), before, after)
+    }
+
+    fn undo(&mut self, id: &str) -> Result<(), String> {
+        let now = config::written(&self.file).map_err(text)?;
+        let undo = self.undo.take();
+        let undo = undo.filter(|undo| undo.told.undo == id && undo.after == now);
+        let undo = undo.ok_or("the settings have changed since then")?;
+        config::save(&self.file, &undo.before).map_err(text)
+    }
+}
+
+impl Provider for Settings {
+    fn describe(&mut self) -> Description {
+        self.known(&self.open_apps())
     }
 
     fn apply(&mut self, changes: Changes) -> Result<(), String> {
         let description = self.describe();
         let mut wanted = description.settled(changes)?;
-        let mut new = |id: &str| {
-            wanted
-                .remove(id)
-                .and_then(|value| value.as_str().map(|text| text.trim().to_owned()))
-                .unwrap_or_default()
-        };
-        let mut added: Vec<Change> = Vec::new();
-        for list in LISTS {
-            let (name, value) = (new(list.name), new(list.value));
-            if name.is_empty() != value.is_empty() {
-                return Err(list.wants.into());
-            }
-            let id = list.id(&name);
-            if description.field(&id).is_some() {
-                return Err(format!("{name} is there already"));
-            }
-            if !name.is_empty() {
-                let value = listed_value(&id, &value)?;
-                added.push((id, Some(value)));
-            }
-        }
-        for (id, name) in [(rules::NEW_APP, "app"), (rules::NEW_TITLE, "title")] {
-            let value = new(id);
-            if !value.is_empty() {
-                let index = self.load()?.window.len();
-                added.push((
-                    format!("{}{index}.{name}", rules::TABLE),
-                    Some(value.into()),
-                ));
-            }
-        }
+        let (mut added, told) = self.sent(&mut wanted)?;
         for (id, value) in &wanted {
             if let Some(text) = value.as_str().filter(|text| !text.is_empty())
                 && is_listed(id)
@@ -1031,9 +1037,7 @@ impl Provider for Settings {
         if !risky.is_empty() && !tried.leaves_one_on(&self.displays.screens()) {
             return Err("one screen has to stay in use".into());
         }
-        if after != before {
-            config::save(&self.file, &after).map_err(text)?;
-        }
+        self.keep(told, before, after)?;
         if tried == kept {
             self.displays.end();
         } else if !risky.is_empty() {
@@ -1044,8 +1048,18 @@ impl Provider for Settings {
     }
 
     fn ask(&mut self, question: Value) -> Result<Answer, String> {
-        let draw = Draw::of(&question).ok_or_else(|| format!("{question} is not known"))??;
         let sender = self.sender.clone().ok_or("nothing is drawn here")?;
+        if let Some(record) = Record::of(&question) {
+            let wants = record? == Record::Start;
+            return Ok(Box::new(move || {
+                if wants {
+                    return recorded(&sender);
+                }
+                sender.send(Message::Record(None)).map_err(text)?;
+                Ok(Value::Null)
+            }));
+        }
+        let draw = Draw::of(&question).ok_or_else(|| format!("{question} is not known"))??;
         let wish = Box::new(self.wish(draw)?);
         Ok(Box::new(move || drawn(&sender, &wish)))
     }
@@ -1066,11 +1080,11 @@ impl Provider for Settings {
             }
             displays::UNDO => {}
             _ => {
-                let rule = rules::removed(id).filter(|_| self.describe().field(id).is_some());
-                let rule = rule.ok_or_else(|| format!("{id} is not known"))?;
-                let before = config::written(&self.file).map_err(text)?;
-                let after = config::changed(&before, &[(rule.to_owned(), None)])?;
-                config::save(&self.file, &after).map_err(text)?;
+                if CAN_UNDO.iter().any(|told| told.undo == id) {
+                    self.undo(id)?;
+                } else {
+                    self.remove(id)?;
+                }
                 self.send(Message::Reload);
                 return Ok(());
             }
@@ -1105,6 +1119,14 @@ fn serve_settings(settings: Settings, portal: Portal) -> Result<(), String> {
 }
 
 impl State {
+    fn open_apps(&self) -> Vec<String> {
+        let apps = self.panes.iter().map(|pane| names(&pane.window).1);
+        let mut apps: Vec<String> = apps.filter(|app| !app.is_empty()).collect();
+        apps.sort_by_key(|app| app.to_lowercase());
+        apps.dedup();
+        apps
+    }
+
     pub(crate) fn read_settings(&mut self, file: PathBuf) {
         self.file = Some(file);
         self.reload();
@@ -1122,6 +1144,10 @@ impl State {
                 Event::Msg(Message::Draw(wish, answer)) => {
                     let _ = answer.send(state.draw_sample(*wish));
                 }
+                Event::Msg(Message::Apps(answer)) => {
+                    let _ = answer.send(state.open_apps());
+                }
+                Event::Msg(Message::Record(recorder)) => state.recorder = recorder,
                 Event::Closed => {}
             })
             .map_err(text)?;
@@ -1191,11 +1217,11 @@ mod tests {
     fn changes_are_kept_and_usual_values_are_removed() {
         let folder = Folder::new("changes");
         let mut settings = folder.settings();
-        let changes = json!({"windows.gap": 20, "windows.active": "#ff0000", "shortcuts.close": "Super+C", "keyboard.layout": "de"});
+        let changes = json!({"windows.gap": 20, "windows.active": "#ff0000", "shortcuts.close": "Super+C", "keyboard.options": "caps:escape"});
         apply(&mut settings, changes).unwrap();
         assert_eq!(value(&mut settings, "windows.gap"), json!(20.0));
         assert_eq!(value(&mut settings, "shortcuts.close"), json!("Super+C"));
-        let changes = json!({"windows.gap": 12, "windows.active": null, "shortcuts.close": null, "keyboard.layout": ""});
+        let changes = json!({"windows.gap": 12, "windows.active": null, "shortcuts.close": null, "keyboard.options": ""});
         apply(&mut settings, changes).unwrap();
         assert_eq!(fs::read_to_string(&settings.file).unwrap().trim(), "");
     }
@@ -1279,18 +1305,107 @@ mod tests {
         assert!(apply(&mut settings, json!({"theme.colours": 5})).is_err());
     }
 
+    fn entry(name: &str, value: &str) -> Value {
+        json!({"name": name, "value": value})
+    }
+
+    fn told_of(settings: &mut Settings, id: &str) -> Value {
+        let config = settings.load().unwrap();
+        let mut all = values(&config, &settings.displays, &settings.registered);
+        all.find(|value| value["id"] == id).unwrap()["value"].clone()
+    }
+
     #[test]
     fn programs_get_a_shortcut() {
         let folder = Folder::new("programs");
         let mut settings = folder.settings();
-        assert!(apply(&mut settings, json!({"new.keys": "Super+E"})).is_err());
-        let new = json!({"new.keys": "Super+E", "new.command": "zestfiles --new"});
+        for (keys, command, error) in [
+            ("", "zestfiles", "does not fit"),
+            ("Super+E", " ", "are needed"),
+            ("Super+Nokey", "zestfiles", "is not the name of a key"),
+            (
+                "super+q",
+                "zestfiles",
+                "super+q is in use: Close the window",
+            ),
+        ] {
+            let new = json!({"new.command": entry(keys, command)});
+            let told = apply(&mut settings, new).unwrap_err();
+            assert!(told.contains(error), "{keys}: {told}");
+        }
+        let new = json!({"new.command": entry("Super+E", "zestfiles --new")});
         apply(&mut settings, new.clone()).unwrap();
         assert!(apply(&mut settings, new).is_err());
         let id = "commands.Super+E";
-        assert_eq!(value(&mut settings, id), json!("zestfiles --new"));
-        apply(&mut settings, json!({ id: "" })).unwrap();
+        let field = settings.describe().field(id).unwrap().clone();
+        assert_eq!(field.help.as_deref(), Some("zestfiles --new"));
+        assert_eq!(told_of(&mut settings, id), json!("zestfiles --new"));
+        assert_eq!(settings.describe().mistakes(), Vec::<String>::new());
+
+        apply(&mut settings, json!({ id: entry("Super+E", "zestfiles") })).unwrap();
+        assert_eq!(told_of(&mut settings, id), json!("zestfiles"));
+        let taken = json!({ id: entry("Super+F", "zestfiles") });
+        assert!(apply(&mut settings, taken).is_err());
+        apply(&mut settings, json!({ id: entry("Super+N", "zestfiles") })).unwrap();
         assert!(settings.describe().field(id).is_none());
+        assert_eq!(file(&settings), "[commands]\n\"Super+N\" = \"zestfiles\"\n");
+        assert!(settings.run("commands.Super+E.remove").is_err());
+        settings.run("commands.Super+N.remove").unwrap();
+        assert_eq!(file(&settings).trim(), "");
+    }
+
+    #[test]
+    fn a_command_takes_the_keys_of_an_action_that_gives_way() {
+        let folder = Folder::new("way");
+        let mut settings = folder.settings();
+        let new = json!({"new.command": entry("Super+D", "launcher")});
+        apply(&mut settings, new).unwrap();
+        assert_eq!(
+            told_of(&mut settings, "commands.Super+D"),
+            json!("launcher")
+        );
+    }
+
+    #[test]
+    fn what_was_added_or_removed_can_be_undone() {
+        let folder = Folder::new("undo");
+        let mut settings = folder.settings();
+        let can = |settings: &mut Settings| -> Vec<bool> {
+            let pages = settings.describe().pages;
+            let of = |told: Told| {
+                let page = pages.iter().find(|page| page.title == told.page).unwrap();
+                let undo = page.buttons.iter().find(|button| button.id == told.undo);
+                !undo.unwrap().disabled
+            };
+            CAN_UNDO.map(of).into()
+        };
+        assert_eq!(can(&mut settings), [false; 6]);
+        let new = json!({"new.command": entry("Super+E", "zestfiles")});
+        apply(&mut settings, new).unwrap();
+        assert_eq!(
+            can(&mut settings),
+            [true, false, false, false, false, false]
+        );
+        let before = file(&settings);
+        settings.run("commands.Super+E.remove").unwrap();
+        settings.run("commands.Super+E.remove").unwrap_err();
+        let new = json!({"new.program": entry("mail", "thunderbird")});
+        apply(&mut settings, new).unwrap();
+        assert_eq!(
+            can(&mut settings),
+            [false, true, false, false, false, false]
+        );
+        settings.run("undo.apps").unwrap();
+        assert_eq!(file(&settings).trim(), "");
+        assert_eq!(can(&mut settings), [false; 6]);
+        config::save(&settings.file, &before).unwrap();
+        settings.run("commands.Super+E.remove").unwrap();
+        settings.run("undo.shortcuts").unwrap();
+        assert_eq!(file(&settings), before);
+        settings.run("commands.Super+E.remove").unwrap();
+        apply(&mut settings, json!({"windows.gap": 20})).unwrap();
+        assert_eq!(can(&mut settings), [false; 6]);
+        assert!(settings.run("undo.shortcuts").is_err());
     }
 
     #[test]
@@ -1321,45 +1436,147 @@ mod tests {
     }
 
     #[test]
-    fn apps_and_variables_are_added_and_removed() {
-        let folder = Folder::new("rules");
+    fn programs_and_variables_are_added_and_removed() {
+        let folder = Folder::new("variables");
         let mut settings = folder.settings();
-        for changes in [
-            json!({"new.app": "discord"}),
-            json!({"new.app": "discord", "new.workspace": "seven"}),
-            json!({"new.app": "discord", "new.workspace": "0"}),
-            json!({"new.variable": "A=B", "new.value": "c"}),
-        ] {
-            assert!(apply(&mut settings, changes).is_err());
-        }
+        let wrong = json!({"new.variable": entry("A=B", "c")});
+        assert!(apply(&mut settings, wrong).is_err());
         let new = json!({
-            "new.app": "org.telegram.desktop", "new.workspace": "7",
-            "new.variable": "GBM_BACKEND", "new.value": "nvidia-drm",
+            "new.variable": entry("GBM_BACKEND", "nvidia-drm"),
+            "new.program": entry("mail", "thunderbird"),
         });
         apply(&mut settings, new).unwrap();
-        let id = "rules.org.telegram.desktop";
-        assert_eq!(value(&mut settings, id), json!("7"));
-        assert!(apply(&mut settings, json!({ id: "x" })).is_err());
-        apply(&mut settings, json!({ id: "8" })).unwrap();
         let config = Config::read(&file(&settings)).unwrap();
-        assert_eq!(config.rules["org.telegram.desktop"], 8);
         assert_eq!(config.environment["GBM_BACKEND"], "nvidia-drm");
+        assert_eq!(config.startup["mail"], "thunderbird");
         assert_eq!(settings.describe().mistakes(), Vec::<String>::new());
-        let nothing = json!({ id: "", "environment.GBM_BACKEND": "" });
-        apply(&mut settings, nothing).unwrap();
+        settings.run("environment.GBM_BACKEND.remove").unwrap();
+        settings.run("startup.mail.remove").unwrap();
         assert_eq!(file(&settings).trim(), "");
+    }
+
+    #[test]
+    fn lists_in_one_text_are_added_to_and_removed_from() {
+        let folder = Folder::new("words");
+        let mut settings = folder.settings();
+        let word = |word: &str| json!({"word": word});
+        for (id, first, other, written) in [
+            (
+                "windows.over-fullscreen",
+                "steam",
+                "krita",
+                "[windows]\nover-fullscreen = \"steam, krita\"\n",
+            ),
+            (
+                "keyboard.repeated-shortcuts",
+                "Super+F11",
+                "Super+F12",
+                "[keyboard]\nrepeated-shortcuts = \"Super+F11, Super+F12\"\n",
+            ),
+            (
+                "keyboard.locked-shortcuts",
+                "Super+F11",
+                "Super+F12",
+                "[keyboard]\nlocked-shortcuts = \"Super+F11, Super+F12\"\n",
+            ),
+        ] {
+            let new = format!("new.{id}");
+            apply(&mut settings, json!({ &new: word(first) })).unwrap();
+            apply(&mut settings, json!({ &new: word(other) })).unwrap();
+            assert_eq!(file(&settings), written);
+            assert_eq!(settings.describe().mistakes(), Vec::<String>::new());
+            assert_eq!(
+                told_of(&mut settings, id),
+                json!(format!("{first}, {other}"))
+            );
+            for wrong in [first, "", "a, b"] {
+                assert!(apply(&mut settings, json!({ &new: word(wrong) })).is_err());
+            }
+            settings.run(&format!("{id}:{first}.remove")).unwrap();
+            assert_eq!(told_of(&mut settings, id), json!(other));
+            settings.run(&format!("{id}:{other}.remove")).unwrap();
+            assert_eq!(file(&settings).trim(), "");
+        }
+        let wrong = json!({"new.keyboard.repeated-shortcuts": word("Super+Nokey")});
+        assert!(apply(&mut settings, wrong).is_err());
+    }
+
+    #[test]
+    fn a_layout_keeps_its_variant() {
+        let folder = Folder::new("layouts");
+        let mut settings = folder.settings();
+        let word = |word: &str, second: &str| json!({"word": word, "second": second});
+        for (layout, variant) in [("us", "intl"), ("de", ""), ("fr", "bepo")] {
+            let new = json!({"new.keyboard.layout": word(layout, variant)});
+            apply(&mut settings, new).unwrap();
+        }
+        let keyboard = |settings: &Settings| settings.load().unwrap().keyboard;
+        let own = keyboard(&settings);
+        assert_eq!(
+            (&*own.layout, &*own.variant),
+            ("us, de, fr", "intl, , bepo")
+        );
+        settings.run("keyboard.layout:us intl.remove").unwrap();
+        let own = keyboard(&settings);
+        assert_eq!((&*own.layout, &*own.variant), ("de, fr", ", bepo"));
+        settings.run("undo.devices").unwrap();
+        assert_eq!(keyboard(&settings).layout, "us, de, fr");
+        let change = json!({"keyboard.layout:fr bepo": word("fr", "")});
+        apply(&mut settings, change).unwrap();
+        settings.run("keyboard.layout:us intl.remove").unwrap();
+        let own = keyboard(&settings);
+        assert_eq!((&*own.layout, &*own.variant), ("de, fr", ""));
+    }
+
+    #[test]
+    fn a_list_with_usual_words_can_be_empty() {
+        let folder = Folder::new("plain");
+        let mut settings = folder.settings();
+        settings.run("panels.plain:selection.remove").unwrap();
+        settings.run("panels.plain:hyprpicker.remove").unwrap();
+        assert_eq!(settings.load().unwrap().panels.plain, "");
+        for name in ["selection", "hyprpicker"] {
+            let new = json!({"new.panels.plain": {"word": name}});
+            apply(&mut settings, new).unwrap();
+        }
+        assert_eq!(file(&settings).trim(), "");
+    }
+
+    fn rule(which: &str, name: &str, workspace: &str, float: &str) -> Value {
+        let mut form = json!({"which": which, "workspace": workspace, "float": float});
+        if !which.starts_with("app:") {
+            form[which] = name.into();
+        }
+        json!({"new.rule": form})
+    }
+
+    fn told_of_rules(settings: &mut Settings) -> Vec<(String, String, String)> {
+        let page = settings.describe().pages.into_iter();
+        let page = page.filter(|page| page.title == "Window rules");
+        let items = page.flat_map(|page| page.items);
+        items
+            .filter(|item| !item.adds)
+            .map(|item| (item.id, item.title, item.state.unwrap_or_default()))
+            .collect()
     }
 
     #[test]
     fn rules_for_windows_are_added_changed_and_removed() {
         let folder = Folder::new("windows");
         let mut settings = folder.settings();
-        apply(&mut settings, json!({"new.window-app": "mpv"})).unwrap();
-        let new = json!({"new.window-title": "*Picture*", "new.window-app": "firefox"});
-        apply(&mut settings, new).unwrap();
+        apply(&mut settings, rule("app", "mpv", "", "true")).unwrap();
+        apply(&mut settings, rule("title", "*Picture*", "3", "")).unwrap();
+        for wrong in [
+            rule("app", "MPV", "2", ""),
+            rule("app", "", "2", ""),
+            rule("app:never-open", "", "2", ""),
+            rule("app", "vlc", "ten", ""),
+        ] {
+            assert!(apply(&mut settings, wrong.clone()).is_err(), "{wrong}");
+        }
         let changes = json!({
-            "window.0.float": "true", "window.0.size": "960x540", "window.0.place": "-20, -20",
-            "window.1.workspace": "3", "window.1.focus": "false", "window.1.opacity": "80",
+            "window.0.size": "960x540", "window.0.place": "-20, -20",
+            "window.1.app": "firefox", "window.1.focus": "false", "window.1.opacity": "80",
         });
         apply(&mut settings, changes).unwrap();
         let config = Config::read(&file(&settings)).unwrap();
@@ -1373,6 +1590,10 @@ mod tests {
         assert_eq!(firefox.focus, Some(false));
         assert_eq!(value(&mut settings, "window.0.size"), json!("960x540"));
         assert_eq!(value(&mut settings, "window.0.place"), json!("-20, -20"));
+        assert_eq!(told_of(&mut settings, "window.1.workspace"), json!("3"));
+        let told = told_of_rules(&mut settings);
+        let told: Vec<&str> = told.iter().map(|(.., state)| state.as_str()).collect();
+        assert_eq!(told, ["Floats", "Workspace 3 · Opacity 80%"]);
         assert_eq!(settings.describe().mistakes(), Vec::<String>::new());
         let before = file(&settings);
         for wrong in [
@@ -1393,6 +1614,57 @@ mod tests {
         assert_eq!(config.window[0].app, "firefox");
         settings.run("window.0.remove").unwrap();
         assert_eq!(file(&settings).trim(), "");
+    }
+
+    #[test]
+    fn short_rules_of_the_file_are_rules_as_the_others() {
+        let folder = Folder::new("short");
+        let mut settings = folder.settings();
+        let own = "[rules]\ndiscord = 7\n\"net.lutris.Lutris\" = 9\nsteam = 12\n";
+        config::save(&settings.file, own).unwrap();
+        let told = |settings: &mut Settings| -> Vec<(String, String)> {
+            let rules = told_of_rules(settings).into_iter();
+            rules.map(|(id, _, state)| (id, state)).collect()
+        };
+        let is = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+            let all = all.iter();
+            all.map(|(id, state)| ((*id).into(), (*state).into()))
+                .collect()
+        };
+        let wanted = is(&[
+            ("rule.discord", "Workspace 7"),
+            ("rule.net.lutris.Lutris", "Workspace 9"),
+            ("rule.steam", "Workspace 12"),
+        ]);
+        assert_eq!(told(&mut settings), wanted);
+        assert_eq!(settings.describe().mistakes(), Vec::<String>::new());
+        assert_eq!(told_of(&mut settings, "rules.discord"), json!("7"));
+        assert_eq!(value(&mut settings, "rule.steam.workspace"), json!("12"));
+        assert!(apply(&mut settings, rule("app", "Discord", "2", "")).is_err());
+
+        let changes = json!({"rule.discord.workspace": "8", "rule.steam.app": "steam_app"});
+        apply(&mut settings, changes).unwrap();
+        let config = Config::read(&file(&settings)).unwrap();
+        assert_eq!(
+            (config.rules["discord"], config.rules["steam_app"]),
+            (8, 12)
+        );
+        assert!(config.window.is_empty());
+
+        let id = "rule.net.lutris.Lutris";
+        let changes = json!({ format!("{id}.float"): "true", "rule.discord.app": "disc*" });
+        apply(&mut settings, changes).unwrap();
+        let wanted = is(&[
+            ("rule.steam_app", "Workspace 12"),
+            ("window.0", "Workspace 8"),
+            ("window.1", "Workspace 9 · Floats"),
+        ]);
+        assert_eq!(told(&mut settings), wanted);
+        assert!(apply(&mut settings, json!({"rule.steam_app.size": "wide"})).is_err());
+        settings.run("rule.steam_app.remove").unwrap();
+        assert!(settings.run("rule.steam_app.remove").is_err());
+        settings.run("undo.rules").unwrap();
+        assert_eq!(told(&mut settings), wanted);
     }
 
     #[test]
@@ -1482,17 +1754,14 @@ mod tests {
         let usual = [
             "Shortcuts",
             "Windows",
-            "Layout",
-            "Themes",
+            "Workspaces",
+            "Appearance",
             "Title bars",
             "Effects",
-            "Animations",
-            "Keyboard",
-            "Mouse",
-            "Startup",
+            "Keyboard and mouse",
             "Apps",
             "Window rules",
-            "Colour picker",
+            "Screenshots",
         ];
         assert_eq!(titles(&mut settings), usual);
         let mut settings = with_screens(&folder);
@@ -1583,7 +1852,7 @@ mod tests {
         let mut settings = folder.settings();
         for changes in [
             json!({"windows.gap": 20, "shortcuts.close": "Super+F"}),
-            json!({"windows.gap": 20, "keyboard.layout": "nowhere"}),
+            json!({"windows.gap": 20, "new.keyboard.layout": {"word": "nowhere", "second": ""}}),
             json!({"windows.gap": 900}),
             json!({"unknown": 1}),
         ] {

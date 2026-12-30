@@ -118,7 +118,7 @@ While `zestwm` runs in a window, Alt takes the place of Super.
 | Keys | Action |
 | --- | --- |
 | Super+Return | Open a terminal |
-| Super+Q | Close the window |
+| Super+Q | Close the window. A panel such as a launcher is closed instead when it has the keyboard or is below the pointer |
 | Super+F | Fullscreen on or off |
 | Super+X | Floating on or off |
 | Super+arrow | Go to the window in that direction |
@@ -154,7 +154,7 @@ There are two ways in which a program gets keys while another window has the foc
 **Global shortcuts.** A program asks for them through the portal `org.freedesktop.portal.GlobalShortcuts`, for example for push to talk. `zestwm` is the backend of this portal. It needs `xdg-desktop-portal`.
 
 - A program does not get keys by itself. The first time it asks, a notification shows the keys it suggests. "Allow" uses them, "Choose keys" opens the settings app, and "Refuse" gives none. Suggested keys that are in use already are left out. If nothing is left to suggest, there is no notification, and the keys are set in the settings app
-- The Shortcuts page in the settings app of zestshell lists the shortcuts of each program under its name. There the keys can be set, changed and turned off
+- The Shortcuts page in the settings app of zestshell lists the shortcuts of each program under its name. There the keys can be set, changed and turned off. Record beside a shortcut waits for the keys
 - In the file they are in `[app-shortcuts]`, as `"program:shortcut" = "Ctrl+Alt+M"`
 - `zwmctl app-shortcuts` lists them
 - The program is told when the keys are pressed and when they are released
@@ -165,9 +165,9 @@ There are two ways in which a program gets keys while another window has the foc
 ## Pens, touch and gestures
 
 - Pen tablets work with pressure, tilt, eraser and buttons in programs with `tablet-v2`. In other programs the pen moves the pointer
-- Buttons, rings, strips and dials on the tablet itself go to the window with focus, if its program knows them (`tablet-v2`). Many drawing programs do not, so each of them can send keys instead: `[pads]` in the settings, or the page Pens and touch of the settings app. A button holds its keys until it is let go. A ring sends them every 15 degrees, a strip every twentieth of its length, a dial at every click. Dials need libinput 1.26 and a build with `--features dials`, which `just build` turns on if it can. The packages for Debian 12 and Ubuntu 24.04 and the archive do not have them
+- Buttons, rings, strips and dials on the tablet itself go to the window with focus, if its program knows them (`tablet-v2`). Many drawing programs do not, so each of them can send keys instead: `[pads]` in the settings, or the page Keyboard and mouse of the settings app. A button holds its keys until it is let go. A ring sends them every 15 degrees, a strip every twentieth of its length, a dial at every click. Dials need libinput 1.26 and a build with `--features dials`, which `just build` turns on if it can. The packages for Debian 12 and Ubuntu 24.04 and the archive do not have them
 - Touch screens work in programs with touch. A finger does not move the pointer
-- A pen tablet or a touch screen covers the main screen. `[devices]` in the settings, or the page Pens and touch of the settings app, chooses another screen or all of them. `zwmctl dispatch map-device NAME SCREEN` does so until the device is removed or the session ends
+- A pen tablet or a touch screen covers the main screen. `[devices]` in the settings, or the page Keyboard and mouse of the settings app, chooses another screen or all of them. `zwmctl dispatch map-device NAME SCREEN` does so until the device is removed or the session ends
 - Swipe with three fingers to the left or right on a touchpad: go to the next workspace or the one before. `swipe-fingers` in `[pointer]` is the number of fingers, and 0 turns it off. Other gestures go to the program
 
 ## Input methods
@@ -199,6 +199,8 @@ The text in the label uses the `monospace` font of fontconfig. Without the progr
 ## Settings
 
 `~/.config/zestwm/config.toml`. A change of the file is used within a second. If it has a mistake, the settings from before stay in use. Every key is optional.
+
+Without this file the settings are read from `zestwm/config.toml` in the folders of `XDG_CONFIG_DIRS`, which is `/etc/xdg` if it is not set. The first change in the settings app copies them to the own file.
 
 ```toml
 terminal = "zestterm"
@@ -606,7 +608,7 @@ Themes of other desktops are not read. zestwm has no buttons for windows on all 
 
 ### Rules for windows
 
-Each `[[window]]` is a rule for new windows. If several rules fit, a later one replaces the values of the earlier ones. The settings app has them on the page Window rules, where rules are added, changed and removed. It needs the form `[[window]]` in the file.
+Each `[[window]]` is a rule for new windows. If several rules fit, a later one replaces the values of the earlier ones. The settings app has them on the page Window rules, together with the entries of `[rules]`. Rules are added, changed and removed there. It needs the form `[[window]]` in the file. An entry of `[rules]` becomes a `[[window]]` when it gets more than a workspace.
 
 | Key | Value |
 | --- | --- |
@@ -656,7 +658,7 @@ workspaces = [1, 2, 3]
 - `scale` is between 0.5 and 4, and `rotation` is 0, 90, 180 or 270 degrees clockwise
 - If every connected screen is off, the main screen stays on
 
-The settings app of zestshell shows the same settings while `zestwm` runs. The packages install the file it needs for this, `share/zestshell/settings/zestwm.toml`.
+The settings app of zestshell shows the same settings while `zestwm` runs. Shortcuts, rules, programs and entries of lists are added, changed and removed there without Apply, and Undo takes back the last of these changes on the page. The packages install the file it needs for this, `share/zestshell/settings/zestwm.toml`.
 
 ### Colour temperature and brightness
 

@@ -1,5 +1,6 @@
 use crate::tree::Direction;
 use smithay::input::keyboard::{Keysym, ModifiersState, keysyms, xkb};
+use std::fmt::{self, Display, Formatter, Write};
 use std::ops::RangeInclusive;
 
 pub(crate) const LEFT_BUTTON: u32 = 0x110;
@@ -358,6 +359,18 @@ impl Keys {
         !is_held && !is_lone
     }
 
+    pub(crate) fn is_modifier(self) -> bool {
+        Keysym::from(self.key).is_modifier_key()
+    }
+
+    pub(crate) fn is_cancel(self) -> bool {
+        let escape = Self {
+            key: keysyms::KEY_Escape,
+            ..Self::default()
+        };
+        self == escape
+    }
+
     pub fn pressed(held: &ModifiersState, key: Keysym, is_nested: bool) -> Self {
         Self {
             main: is_main_held(held, is_nested),
@@ -366,6 +379,26 @@ impl Keys {
             shift: held.shift,
             key: key.raw(),
         }
+    }
+}
+
+impl Display for Keys {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        for (is_held, name) in [
+            (self.main, "Super+"),
+            (self.ctrl, "Ctrl+"),
+            (self.alt, "Alt+"),
+            (self.shift, "Shift+"),
+        ] {
+            formatter.write_str(if is_held { name } else { "" })?;
+        }
+        let name = xkb::keysym_get_name(self.key.into());
+        let mut letters = name.chars();
+        let first = letters.next().map(|letter| letter.to_ascii_uppercase());
+        first
+            .into_iter()
+            .try_for_each(|first| formatter.write_char(first))?;
+        formatter.write_str(letters.as_str())
     }
 }
 
@@ -398,6 +431,27 @@ mod tests {
         let keys = Keys::read("Super+Shift+Q");
         assert_eq!(Ok(Keys::pressed(&held, Keysym::q, false)), keys);
         assert_ne!(Ok(Keys::pressed(&held, Keysym::w, false)), keys);
+    }
+
+    #[test]
+    fn keys_are_written_as_they_are_read() {
+        for text in [
+            "Super+E",
+            "Super+Ctrl+Space",
+            "Super+Shift+Grave",
+            "Ctrl+Alt+Shift+F5",
+            "Print",
+            "XF86AudioPlay",
+            "Super+1",
+            "Alt+Tab",
+            "Super+KP_Enter",
+        ] {
+            assert_eq!(Keys::read(text).unwrap().to_string(), text);
+        }
+        assert!(Keys::read("Escape").unwrap().is_cancel());
+        assert!(!Keys::read("Super+Escape").unwrap().is_cancel());
+        assert!(Keys::read("Super+Shift_L").unwrap().is_modifier());
+        assert!(!Keys::read("Super+E").unwrap().is_modifier());
     }
 
     #[test]

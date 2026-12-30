@@ -1,13 +1,30 @@
+use crate::config::{Change, Config};
+use crate::lists::{Told, word};
 use crate::tree::Area;
 use serde::Deserialize;
+use serde_json::Value as Json;
 use smithay::utils::{Logical, Point, Size};
+use std::collections::BTreeMap;
 use toml_edit::{Array, Value};
-use zestshell_settings_protocol::{Choice, Field, Group, Page};
+use zestshell_settings_protocol::{Button, Choice, Field, Group, Input, Item, Page, Tab, Typed};
 
 pub(crate) const TABLE: &str = "window.";
-pub(crate) const NEW_APP: &str = "new.window-app";
-pub(crate) const NEW_TITLE: &str = "new.window-title";
-const REMOVE: &str = "remove";
+pub(crate) const SIMPLE: &str = "rules.";
+pub(crate) const NEW: &str = "new.rule";
+pub(crate) const RULES: Told = Told {
+    page: "Window rules",
+    undo: "undo.rules",
+};
+const OF_SIMPLE: &str = "rule.";
+const APP: &str = "app";
+const TITLE: &str = "title";
+const WORKSPACE: &str = "workspace";
+const FLOAT: &str = "float";
+const WHICH: &str = "which";
+const OPEN: &str = "app:";
+const LAST_SPACE: u32 = 9;
+const YES_OR_NO: [(&str, &str); 3] = [("", "As usual"), ("true", "Yes"), ("false", "No")];
+const REMOVE: &str = ".remove";
 const OPACITIES: (i32, i32) = (10, 100);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -52,10 +69,6 @@ fn pair(text: &str, between: char) -> Option<(i32, i32)> {
     Some((one.trim().parse().ok()?, other.trim().parse().ok()?))
 }
 
-pub(crate) fn removed(id: &str) -> Option<&str> {
-    id.strip_suffix(REMOVE)?.strip_suffix('.')
-}
-
 pub(crate) fn value_of(id: &str, text: &str) -> Result<Value, String> {
     let name = id.rsplit('.').next().unwrap_or_default();
     let number = || -> Result<i64, String> {
@@ -71,7 +84,8 @@ pub(crate) fn value_of(id: &str, text: &str) -> Result<Value, String> {
     };
     match name {
         "app" | "title" => Ok(text.into()),
-        "workspace" | "opacity" => Ok(number()?.into()),
+        WORKSPACE => Ok(number_of(text)?.into()),
+        "opacity" => Ok(number()?.into()),
         "size" => both('x', "960x540"),
         "place" => both(',', "20, 20"),
         _ => match text {
@@ -82,20 +96,183 @@ pub(crate) fn value_of(id: &str, text: &str) -> Result<Value, String> {
     }
 }
 
-pub(crate) fn page(rules: &[Rule]) -> Page {
-    let own = rules.iter().enumerate();
-    let mut groups: Vec<Group> = own.map(|(index, rule)| rule.group(index)).collect();
-    let new = vec![
-        Field::text(NEW_APP, "App", "", "")
-            .help("The class that zwmctl clients shows, such as mpv."),
-        Field::text(NEW_TITLE, "Title", "", "").help("Such as *Picture-in-Picture*."),
+fn number_of(text: &str) -> Result<i64, String> {
+    let number: Option<u32> = text.trim().parse().ok();
+    number
+        .filter(|number| *number > 0)
+        .map(i64::from)
+        .ok_or_else(|| format!("{text} is not the number of a workspace"))
+}
+
+fn spaces(own: Option<u32>) -> Vec<Choice> {
+    let usual = Choice::new("", "As usual");
+    let more = own.filter(|own| *own > LAST_SPACE);
+    let numbers = (1..=LAST_SPACE).chain(more);
+    let numbers = numbers.map(|number| Choice::new(number.to_string(), number.to_string()));
+    std::iter::once(usual).chain(numbers).collect()
+}
+
+fn form(apps: &[String]) -> Field {
+    let open = apps.iter().map(|app| Choice {
+        value: format!("{OPEN}{app}"),
+        label: app.clone(),
+        ..Choice::default()
+    });
+    let others = [
+        Choice::new(APP, "Another app"),
+        Choice::new(TITLE, "Windows with a title"),
     ];
-    groups.push(
-        Group::new("Add a rule", new).note("One of both is enough. The rest is set afterwards."),
-    );
-    Page::new("Window rules", groups).note(
-        "For new windows. * stands for any text. If several rules fit a window, the later one counts.",
+    let which = Typed::Choice {
+        options: open.chain(others).collect(),
+    };
+    let text = |id: &str, label: &str, hint: &str| {
+        Input::new(id, label, Typed::Text)
+            .hint(hint)
+            .least(1)
+            .when(WHICH, &[id])
+    };
+    let inputs = vec![
+        Input::new(WHICH, "For", which).value(APP),
+        text(APP, "App", "mpv"),
+        text(TITLE, "Title", "*Picture-in-Picture*"),
+        Input::new(
+            WORKSPACE,
+            "Workspace",
+            Typed::Choice {
+                options: spaces(None),
+            },
+        ),
+        Input::new(
+            FLOAT,
+            "Float",
+            Typed::Choice {
+                options: Choice::list(&YES_OR_NO),
+            },
+        ),
+    ];
+    let add = Button::new(format!("{NEW}.add"), "Add").sends().closes();
+    Field::form(NEW, "Add a rule", "plus", inputs, vec![add]).telling(
+        "* stands for any text. The rest of the rule is set after it was added.",
+        None,
     )
+}
+
+pub(crate) fn page(config: &Config, apps: &[String]) -> Page {
+    let simple = config.rules.iter().map(|(app, space)| {
+        let rule = Rule {
+            app: app.clone(),
+            workspace: Some(*space),
+            ..Rule::default()
+        };
+        rule.item(&format!("{OF_SIMPLE}{app}"))
+    });
+    let own = config.window.iter().enumerate();
+    let own = own.map(|(index, rule)| rule.item(&format!("{TABLE}{index}")));
+    let new = Tab::new("", vec![Group::new("", vec![form(apps)])]);
+    let new = Item {
+        adds: true,
+        ..Item::new(format!("{NEW}s"), "Add a rule", vec![new])
+            .sign("plus")
+            .about("For new windows of an app, or with a title.")
+    };
+    Page {
+        items: simple.chain(own).chain([new]).collect(),
+        ..Page::new(RULES.page, Vec::new())
+    }
+}
+
+pub(crate) fn simple_app(id: &str) -> Option<&str> {
+    Some(id.strip_prefix(OF_SIMPLE)?.rsplit_once('.')?.0)
+}
+
+pub(crate) fn sent(config: &Config, form: &Json) -> Result<Vec<Change>, String> {
+    let which = word(form, WHICH);
+    let (name, own) = match which.strip_prefix(OPEN) {
+        Some(app) => (APP, app),
+        None => (which, word(form, which)),
+    };
+    if own.is_empty() {
+        return Err("a rule needs an app or a title".into());
+    }
+    let is_there = config.window.iter().any(|rule| {
+        let (one, other) = if name == APP {
+            (&rule.app, &rule.title)
+        } else {
+            (&rule.title, &rule.app)
+        };
+        one.eq_ignore_ascii_case(own) && other.is_empty()
+    });
+    let mut simple = config.rules.keys();
+    if is_there || name == APP && simple.any(|app| app.eq_ignore_ascii_case(own)) {
+        return Err(format!("{own} has a rule already"));
+    }
+    let index = config.window.len();
+    let mut changes = vec![(format!("{TABLE}{index}.{name}"), Some(own.into()))];
+    for name in [WORKSPACE, FLOAT] {
+        let id = format!("{TABLE}{index}.{name}");
+        let text = word(form, name);
+        if !text.is_empty() {
+            let value = value_of(&id, text)?;
+            changes.push((id, Some(value)));
+        }
+    }
+    Ok(changes)
+}
+
+pub(crate) fn removed(config: &Config, id: &str) -> Option<Change> {
+    let id = id.strip_suffix(REMOVE)?;
+    if let Some(app) = id.strip_prefix(OF_SIMPLE) {
+        let is_there = config.rules.contains_key(app);
+        return is_there.then(|| (format!("{SIMPLE}{app}"), None));
+    }
+    let index: usize = id.strip_prefix(TABLE)?.parse().ok()?;
+    (index < config.window.len()).then(|| (id.to_owned(), None))
+}
+
+pub(crate) fn of_simple(
+    config: &Config,
+    wanted: &BTreeMap<String, String>,
+) -> Result<Vec<Change>, String> {
+    let mut apps: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
+    for (id, text) in wanted {
+        let own = id
+            .strip_prefix(OF_SIMPLE)
+            .and_then(|id| id.rsplit_once('.'));
+        let (app, name) = own.ok_or_else(|| format!("{id} is not known"))?;
+        apps.entry(app).or_default().insert(name, text.trim());
+    }
+    let mut changes = Vec::new();
+    let mut index = config.window.len();
+    for (old, mut own) in apps {
+        let space = config.rules.get(old).ok_or("there is no such rule")?;
+        let space = space.to_string();
+        let app = own.remove(APP).unwrap_or(old);
+        let space = own.remove(WORKSPACE).unwrap_or(&space);
+        let is_simple = own.values().all(|text| text.is_empty())
+            && !(app.is_empty() || app.contains('*') || space.is_empty());
+        if is_simple {
+            if app != old {
+                changes.push((format!("{SIMPLE}{old}"), None));
+            }
+            changes.push((format!("{SIMPLE}{app}"), Some(number_of(space)?.into())));
+            continue;
+        }
+        changes.push((format!("{SIMPLE}{old}"), None));
+        own.extend([(APP, app), (WORKSPACE, space)]);
+        for (name, text) in own.into_iter().filter(|(_, text)| !text.is_empty()) {
+            let id = format!("{TABLE}{index}.{name}");
+            let value = value_of(&id, text)?;
+            changes.push((id, Some(value)));
+        }
+        index += 1;
+    }
+    Ok(changes)
+}
+
+fn answer(id: &str, name: &str, label: &str, own: Option<bool>) -> Field {
+    let own = own.map_or("", |own| if own { "true" } else { "false" });
+    let options = Choice::list(&YES_OR_NO);
+    Field::choice(&format!("{id}.{name}"), label, own, "", options)
 }
 
 impl Rule {
@@ -107,39 +284,90 @@ impl Rule {
         }
     }
 
-    fn group(&self, index: usize) -> Group {
-        let text = |name: &str, label: &str, own: &str| {
-            Field::text(&format!("{TABLE}{index}.{name}"), label, own, "")
+    fn state(&self) -> String {
+        let floats = self.floats() == Some(true);
+        let mut words: Vec<String> = Vec::new();
+        words.extend(self.workspace.map(|number| format!("Workspace {number}")));
+        words.extend(floats.then(|| "Floats".into()));
+        words.extend((self.fullscreen == Some(true)).then(|| "Fullscreen".into()));
+        words.extend((self.aside == Some(true)).then(|| "Put aside".into()));
+        words.extend(self.opacity.map(|opacity| format!("Opacity {opacity}%")));
+        let is_named_only = Self {
+            app: self.app.clone(),
+            title: self.title.clone(),
+            ..Self::default()
         };
-        let answer = |name: &str, label: &str, own: Option<bool>| {
-            let own = own.map_or("", |own| if own { "true" } else { "false" });
-            let options = Choice::list(&[("", "As usual"), ("true", "Yes"), ("false", "No")]);
-            Field::choice(&format!("{TABLE}{index}.{name}"), label, own, "", options)
+        if words.is_empty() {
+            words.push(if *self == is_named_only {
+                "Changes nothing yet".into()
+            } else {
+                "Other changes".into()
+            });
+        }
+        words.join(" · ")
+    }
+
+    fn item(&self, id: &str) -> Item {
+        let groups = vec![
+            Group::new("Windows", self.which(id)).note(
+                "* stands for any text. If several rules fit a window, the later one counts.",
+            ),
+            Group::new("Where they open", self.opened(id)),
+            Group::new("Look", self.look(id)),
+        ];
+        let sign = if self.app.is_empty() {
+            "type"
+        } else {
+            "app-window"
         };
-        let number = |own: Option<String>| own.unwrap_or_default();
-        let workspace = number(self.workspace.map(|own| own.to_string()));
-        let opacity = number(self.opacity.map(|own| own.to_string()));
-        let size = number(self.size.map(|(width, height)| format!("{width}x{height}")));
-        let place = number(self.place.map(|(x, y)| format!("{x}, {y}")));
-        let fields = vec![
-            text("app", "App", &self.app),
-            text("title", "Title", &self.title),
-            text("workspace", "Workspace", &workspace),
-            answer("float", "Float", self.float),
-            text("size", "Size", &size).help("Such as 960x540. The window floats."),
-            text("place", "Place", &place).help(
+        let item = Item::new(id, &self.name(), vec![Tab::new("", groups)]);
+        Item {
+            buttons: vec![Button::new(format!("{id}{REMOVE}"), "Remove")],
+            ..item.named().sign(sign).state(self.state())
+        }
+    }
+
+    fn which(&self, id: &str) -> Vec<Field> {
+        vec![
+            Field::text(&format!("{id}.{APP}"), "App", &self.app, &self.app)
+                .help("The class that zwmctl clients shows, such as mpv."),
+            Field::text(&format!("{id}.{TITLE}"), "Title", &self.title, &self.title)
+                .help("Such as *Picture-in-Picture*."),
+        ]
+    }
+
+    fn opened(&self, id: &str) -> Vec<Field> {
+        let text = |name: &str, label: &str, own: Option<String>| {
+            Field::text(&format!("{id}.{name}"), label, &own.unwrap_or_default(), "")
+        };
+        let own = self
+            .workspace
+            .map_or_else(String::new, |own| own.to_string());
+        let options = spaces(self.workspace);
+        let size = self.size.map(|(width, height)| format!("{width}x{height}"));
+        let place = self.place.map(|(x, y)| format!("{x}, {y}"));
+        vec![
+            Field::choice(&format!("{id}.{WORKSPACE}"), "Workspace", &own, "", options),
+            answer(id, FLOAT, "Float", self.float),
+            text("size", "Size", size).help("Such as 960x540. The window floats."),
+            text("place", "Place", place).help(
                 "Such as 20, 20 from the left and the top, or -20, -20 from the right and the bottom. The window floats.",
             ),
-            answer("fullscreen", "Fullscreen", self.fullscreen),
-            answer("focus", "Focus when it opens", self.focus),
-            answer("aside", "Put aside when it opens", self.aside),
-            answer("bar", "Title bar in stacked mode", self.bar),
-            answer("blur", "Blur behind it", self.blur),
-            text("opacity", "Opacity", &opacity).help("10 to 100 percent."),
-            answer("tearing", "Tearing in fullscreen", self.tearing),
-            Field::action(&format!("{TABLE}{index}.{REMOVE}"), "Remove this rule", "Remove"),
-        ];
-        Group::new(&self.name(), fields)
+            answer(id, "fullscreen", "Fullscreen", self.fullscreen),
+            answer(id, "focus", "Focus when it opens", self.focus),
+            answer(id, "aside", "Put aside when it opens", self.aside),
+        ]
+    }
+
+    fn look(&self, id: &str) -> Vec<Field> {
+        let opacity = self.opacity.map_or_else(String::new, |own| own.to_string());
+        vec![
+            answer(id, "bar", "Title bar in stacked mode", self.bar),
+            answer(id, "blur", "Blur behind it", self.blur),
+            Field::text(&format!("{id}.opacity"), "Opacity", &opacity, "")
+                .help("10 to 100 percent."),
+            answer(id, "tearing", "Tearing in fullscreen", self.tearing),
+        ]
     }
 
     pub fn check(&self) -> Result<(), String> {

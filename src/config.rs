@@ -16,6 +16,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
+const NAME: &str = "zestwm/config.toml";
 pub const GAPS: (i32, i32) = (0, 200);
 pub const BORDERS: (i32, i32) = (0, 50);
 pub const ROUNDINGS: (i32, i32) = (0, 60);
@@ -569,6 +570,19 @@ impl Config {
             .map_or(action.usual(), String::as_str)
     }
 
+    fn gives_way(&self, action: Action) -> bool {
+        action.gives_way() && !self.shortcuts.contains_key(action.name())
+    }
+
+    pub fn user_of(&self, keys: &Keys) -> Option<String> {
+        match self.keys().ok()?.get(keys)? {
+            Shortcut::Action(action) if self.gives_way(*action) => None,
+            Shortcut::Action(action) => Some(action.label().into()),
+            Shortcut::Command(command) => Some(command.clone()),
+            Shortcut::App(name) => Some(name.clone()),
+        }
+    }
+
     pub fn special_keys(&self) -> Result<[HashSet<Keys>; 2], String> {
         let read = |list: &str| -> Result<HashSet<Keys>, String> {
             let all = list.split(',').map(str::trim);
@@ -588,8 +602,7 @@ impl Config {
         {
             return Err(format!("shortcuts.{name} is not known"));
         }
-        let gives_way =
-            |action: &Action| action.gives_way() && !self.shortcuts.contains_key(action.name());
+        let gives_way = |action: &Action| self.gives_way(*action);
         let (late, actions): (Vec<Action>, Vec<Action>) =
             Action::ALL.into_iter().partition(gives_way);
         let of = |action: Action| (self.keys_of(action), Shortcut::Action(action));
@@ -616,11 +629,31 @@ impl Config {
     }
 }
 
-pub fn written(file: &Path) -> std::io::Result<String> {
+fn common_folders() -> Vec<PathBuf> {
+    let folders = std::env::var_os("XDG_CONFIG_DIRS")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/etc/xdg".into());
+    std::env::split_paths(&folders)
+        .filter(|folder| folder.is_absolute())
+        .collect()
+}
+
+fn read_or_common(file: &Path, own: &Path, folders: &[PathBuf]) -> std::io::Result<String> {
     match fs::read_to_string(file) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let folders = if file == own { folders } else { &[] };
+            folders
+                .iter()
+                .map(|folder| fs::read_to_string(folder.join(NAME)))
+                .find(|read| !matches!(read, Err(error) if error.kind() == ErrorKind::NotFound))
+                .unwrap_or_else(|| Ok(String::new()))
+        }
         read => read,
     }
+}
+
+pub fn written(own: &Path) -> std::io::Result<String> {
+    read_or_common(own, &file(), &common_folders())
 }
 
 pub fn file() -> PathBuf {
@@ -632,7 +665,7 @@ pub fn file() -> PathBuf {
     folder("XDG_CONFIG_HOME")
         .or_else(|| folder("HOME").map(|home| home.join(".config")))
         .unwrap_or_default()
-        .join("zestwm/config.toml")
+        .join(NAME)
 }
 
 fn window_rules(document: &mut DocumentMut) -> Result<&mut ArrayOfTables, String> {
@@ -760,6 +793,24 @@ mod tests {
         let config = Config::read("").unwrap();
         assert_eq!(config, Config::default());
         assert_eq!(config.keys().unwrap().len(), Action::ALL.len());
+    }
+
+    #[test]
+    fn a_missing_file_gives_the_common_settings() {
+        let folder = std::env::temp_dir().join(format!("zestwm-common-{}", std::process::id()));
+        let own = folder.join("own/config.toml");
+        let folders = ["none", "first", "second"].map(|name| folder.join(name));
+        let read = |file: &Path| read_or_common(file, &own, &folders).unwrap();
+        assert_eq!(read(&own), "");
+        for name in ["first", "second"] {
+            let common = folder.join(name).join(NAME);
+            save(&common, &format!("terminal = \"{name}\"\n")).unwrap();
+        }
+        assert_eq!(read(&own), "terminal = \"first\"\n");
+        assert_eq!(read(&folder.join("other.toml")), "");
+        save(&own, "").unwrap();
+        assert_eq!(read(&own), "");
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

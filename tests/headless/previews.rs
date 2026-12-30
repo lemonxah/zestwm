@@ -31,7 +31,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::{
     Layer, ZwlrLayerShellV1,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
-    self, Anchor, ZwlrLayerSurfaceV1,
+    self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1,
 };
 
 #[allow(
@@ -68,6 +68,7 @@ struct Told {
     is_ready: bool,
     is_failed: bool,
     is_placed: bool,
+    is_closed: bool,
 }
 
 pub struct Dialog {
@@ -115,6 +116,22 @@ impl Dialog {
     }
 
     pub fn show_panel(&mut self, size: (u32, u32), colour: [u8; 3], layer: Layer) {
+        self.show_panel_with(size, colour, layer, KeyboardInteractivity::None, 0);
+    }
+
+    pub fn is_told_to_close(&mut self) -> bool {
+        self.settle();
+        self.told.is_closed
+    }
+
+    pub fn show_panel_with(
+        &mut self,
+        size: (u32, u32),
+        colour: [u8; 3],
+        layer: Layer,
+        keys: KeyboardInteractivity,
+        reserved: i32,
+    ) {
         let own = self.queue.handle();
         let compositor: WlCompositor = self.globals.bind(&own, 1..=4, ()).unwrap();
         let shell: ZwlrLayerShellV1 = self.globals.bind(&own, 1..=4, ()).unwrap();
@@ -123,6 +140,8 @@ impl Dialog {
         let panel = shell.get_layer_surface(&surface, None, layer, name, &own, ());
         panel.set_size(size.0, size.1);
         panel.set_anchor(Anchor::Top);
+        panel.set_keyboard_interactivity(keys);
+        panel.set_exclusive_zone(reserved);
         surface.commit();
         until("the place of the panel", || {
             self.settle();
@@ -218,6 +237,40 @@ fn a_preview_is_small_and_does_not_show_the_dialog_that_asks() {
 }
 
 #[test]
+fn the_shortcut_that_closes_is_for_a_panel_before_the_window_behind_it() {
+    let cases = [
+        (KeyboardInteractivity::Exclusive, 0, 500, true, false),
+        (KeyboardInteractivity::OnDemand, 0, 500, true, false),
+        (KeyboardInteractivity::OnDemand, 0, 100, true, true),
+        (KeyboardInteractivity::OnDemand, 0, 500, false, true),
+        (KeyboardInteractivity::OnDemand, 40, 20, false, true),
+        (KeyboardInteractivity::None, 0, 100, false, true),
+    ];
+    for (keys, reserved, down, closes_panel, takes_focus_back) in cases {
+        let Some(session) = Session::start(&["800x600"], PLAIN) else {
+            return;
+        };
+        let mut window = Window::open(&session.folder, &session.display, ORANGE);
+        let mut panel = Dialog::new(&session);
+        session.ask("input point 400 500");
+        panel.show_panel_with((600, 300), TEAL, Layer::Overlay, keys, reserved);
+        if takes_focus_back {
+            let id = session.ask("clients")[0]["id"].clone();
+            session.ask(&format!("dispatch focus {id}"));
+        }
+        session.ask(&format!("input point 400 {down}"));
+        session.ask("input key Super+Q");
+        window.settle();
+        let told = (panel.is_told_to_close(), window.seen.is_asked_to_close);
+        assert_eq!(
+            told,
+            (closes_panel, !closes_panel),
+            "{keys:?} {reserved} {down}"
+        );
+    }
+}
+
+#[test]
 fn a_preview_waits_until_something_changes() {
     let Some(session) = Session::start(&["800x600"], PLAIN) else {
         return;
@@ -278,9 +331,13 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for Told {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
-            panel.ack_configure(serial);
-            told.is_placed = true;
+        match event {
+            zwlr_layer_surface_v1::Event::Configure { serial, .. } => {
+                panel.ack_configure(serial);
+                told.is_placed = true;
+            }
+            zwlr_layer_surface_v1::Event::Closed => told.is_closed = true,
+            _ => {}
         }
     }
 }

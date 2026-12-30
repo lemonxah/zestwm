@@ -9,8 +9,8 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{IsAlive, Logical, Point};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::wlr_layer::{
-    KeyboardInteractivity, Layer, LayerSurface as Role, LayerSurfaceData, WlrLayerShellHandler,
-    WlrLayerShellState,
+    ExclusiveZone, KeyboardInteractivity, Layer, LayerSurface as Role, LayerSurfaceData,
+    WlrLayerShellHandler, WlrLayerShellState,
 };
 use smithay::wayland::shell::xdg::PopupSurface;
 
@@ -21,6 +21,13 @@ fn is_shown(panel: &LayerSurface) -> bool {
 
 fn wants_all_keys(panel: &LayerSurface) -> bool {
     panel.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+}
+
+fn reserves_space(panel: &LayerSurface) -> bool {
+    matches!(
+        panel.cached_state().exclusive_zone,
+        ExclusiveZone::Exclusive(_)
+    )
 }
 
 impl Monitor {
@@ -77,6 +84,25 @@ impl State {
                 .filter(|panel| panel.alive() && is_shown(panel))
                 .filter(LayerSurface::can_receive_keyboard_focus)
         })
+    }
+
+    fn panel_below_pointer(&self) -> Option<LayerSurface> {
+        let monitor = self.monitor_at(self.pointer_at);
+        let (surface, _) = self.panel_above(monitor, self.pointer_at)?;
+        let (panel, _) = self.panel_of(&surface)?;
+        let can_close = panel.can_receive_keyboard_focus() && !reserves_space(&panel);
+        can_close.then_some(panel)
+    }
+
+    pub(crate) fn close_panel(&self) -> bool {
+        let below = || self.panel_below_pointer();
+        let Some(panel) = self.panel_with_keys().or_else(below) else {
+            return false;
+        };
+        if !reserves_space(&panel) {
+            panel.layer_surface().send_close();
+        }
+        true
     }
 
     pub(crate) fn commit_panel(&mut self, surface: &WlSurface) -> bool {

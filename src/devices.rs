@@ -1,4 +1,5 @@
 use crate::displays::Screen;
+use crate::lists::DEVICES;
 use crate::monitors::around;
 use crate::pads::{Layout, is_pad};
 use crate::state::State;
@@ -78,11 +79,11 @@ pub(crate) fn page(
     };
     let fields: Vec<Field> = names.iter().map(field).collect();
     let places = (!fields.is_empty()).then(|| {
-        Group::new("Screens", fields)
+        Group::new("Pens and touch screens", fields)
             .note("The screen that the whole surface of a pen tablet or a touch screen covers.")
     });
     let groups = places.into_iter().chain(pads).collect();
-    Some(Page::new("Pens and touch", groups))
+    Some(Page::new(DEVICES.page, groups))
 }
 
 impl State {

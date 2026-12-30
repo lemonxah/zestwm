@@ -29,6 +29,7 @@ mod icons;
 mod input;
 pub mod layouts;
 pub mod lens;
+mod lists;
 mod lock;
 mod looks;
 pub mod memory;

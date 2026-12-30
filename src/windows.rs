@@ -977,6 +977,9 @@ impl State {
     }
 
     fn focus_and(&mut self, window: Option<Window>, raises: bool) {
+        if self.focused != window {
+            self.recorder = None;
+        }
         self.focused.clone_from(&window);
         self.panel = None;
         if let Some(window) = &window {
@@ -1033,6 +1036,9 @@ impl State {
     }
 
     pub fn close_focused(&self) {
+        if self.close_panel() {
+            return;
+        }
         if let Some(window) = self.focused() {
             close(window);
         }
