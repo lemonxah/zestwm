@@ -6,6 +6,7 @@ mod blur;
 mod buffers;
 mod capture;
 mod carried;
+mod chosen;
 mod colour;
 pub mod config;
 pub mod control;

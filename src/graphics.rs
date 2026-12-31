@@ -600,6 +600,13 @@ impl Graphics {
             .is_some_and(Direct::tears)
     }
 
+    pub(crate) fn frame_on(&self, name: &str) -> Option<Duration> {
+        let head = self.heads().find(|head| *head.name == *name)?;
+        let (drawing, _) = head.lit.as_ref()?;
+        let is_variable = drawing.with_compositor(|compositor| compositor.vrr_enabled());
+        (!is_variable && !self.tears_on(name)).then(|| head.frame())
+    }
+
     fn is_ready(&self, name: &str) -> bool {
         self.heads()
             .any(|head| *head.name == *name && head.lit.is_some() && !head.is_waiting)
@@ -1100,7 +1107,8 @@ impl State {
             Some(time) => (time.into(), Kind::HwClock | Kind::HwCompletion),
             None => (now, Kind::empty()),
         };
-        let refresh = if drawing.with_compositor(|compositor| compositor.vrr_enabled()) {
+        let is_variable = drawing.with_compositor(|compositor| compositor.vrr_enabled());
+        let refresh = if is_variable {
             Refresh::variable(frame)
         } else {
             Refresh::fixed(frame)
@@ -1112,16 +1120,19 @@ impl State {
             return;
         }
         let flags = flags | Kind::Vsync;
+        let name = head.name.clone();
         match drawing.frame_submitted() {
             Ok(Some(Some(mut feedback))) => {
                 feedback.presented(time, refresh, sequence.into(), flags);
             }
             Ok(_) => {}
             Err(error) => {
-                eprintln!("zestwm: {}: {error}", head.name);
-                let name = head.name.clone();
+                eprintln!("zestwm: {name}: {error}");
                 self.redraw_monitor(&name);
             }
+        }
+        if !is_variable {
+            self.let_due_on(&name, Duration::from(time) + frame);
         }
     }
 

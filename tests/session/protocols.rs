@@ -144,6 +144,50 @@ fn a_picture_is_shown_at_its_time() {
 }
 
 #[test]
+fn a_picture_is_let_on_for_the_refresh_it_is_meant_for() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (opened, window) = app.open(&mut desk);
+    let own = app.queue.handle();
+    let manager: WpCommitTimingManagerV1 = app.bind(1);
+    let timer = manager.get_timer(&opened.surface, &own, ());
+    let name = desk.state.active_monitor().name.clone();
+    let at = Duration::from(desk.state.clock.now()) + Duration::from_secs(60);
+    timer.set_timestamp(0, u32::try_from(at.as_secs()).unwrap(), at.subsec_nanos());
+    app.draw(&mut desk, &opened, (70, 50));
+    let before = at - Duration::from_millis(8);
+    desk.state.let_due_on(&name, before);
+    app.settle(&mut desk);
+    assert_ne!(desk.drawn(&window), (70, 50));
+    desk.state.let_due_on(&name, at);
+    app.settle(&mut desk);
+    assert_eq!(desk.drawn(&window), (70, 50));
+}
+
+#[test]
+fn a_picture_with_a_time_does_not_replace_one_that_was_not_shown() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (opened, window) = app.open(&mut desk);
+    let own = app.queue.handle();
+    let timing: WpCommitTimingManagerV1 = app.bind(1);
+    let timer = timing.get_timer(&opened.surface, &own, ());
+    let manager: WpFifoManagerV1 = app.bind(1);
+    let fifo = manager.get_fifo(&opened.surface, &own, ());
+    fifo.set_barrier();
+    opened.surface.commit();
+    fifo.wait_barrier();
+    let at = Duration::from(desk.state.clock.now()) + Duration::from_millis(40);
+    timer.set_timestamp(0, u32::try_from(at.as_secs()).unwrap(), at.subsec_nanos());
+    app.draw(&mut desk, &opened, (70, 50));
+    desk.runs_for(Duration::from_millis(120));
+    assert_ne!(desk.drawn(&window), (70, 50));
+    desk.show_frame();
+    app.settle(&mut desk);
+    assert_eq!(desk.drawn(&window), (70, 50));
+}
+
+#[test]
 fn a_program_moves_the_pointer_inside_its_window() {
     let mut desk = Desk::new();
     let mut app = App::new(&mut desk);

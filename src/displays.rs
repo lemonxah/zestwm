@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zestshell_settings_protocol::{
-    Changes, Choice, Field, Group, Kind, Live, Monitor, Page, split,
+    Changes, Choice, Field, Free, Group, Kind, Live, Monitor, Page, split,
 };
 
 pub(crate) const KEEP: &str = "displays.keep";
@@ -687,12 +687,7 @@ impl Displays {
             offer(mode);
             mode.text()
         });
-        let mut scales = SCALES.to_vec();
-        if !scales.contains(&own.scale) {
-            scales.push(own.scale);
-            scales.sort_by(f64::total_cmp);
-        }
-        let scales = scales
+        let scales = SCALES
             .iter()
             .map(|scale| Choice::new(scale.to_string(), format!("{}%", short(scale * 100.0))))
             .collect();
@@ -712,7 +707,19 @@ impl Displays {
                 modes,
                 "Chosen by the monitor",
             ),
-            Field::choice(&id("scale"), "Scale", &own.scale.to_string(), "1", scales),
+            Field::free_choice(
+                &id("scale"),
+                "Scale",
+                &own.scale.to_string(),
+                "1",
+                scales,
+                Free {
+                    min: SMALLEST,
+                    max: LARGEST,
+                    times: 100.0,
+                    unit: Some("%".into()),
+                },
+            ),
             Field::choice(
                 &id("rotation"),
                 "Rotation",

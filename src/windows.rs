@@ -1,4 +1,5 @@
 use crate::aside::HIDDEN;
+use crate::chosen::Chosen;
 use crate::control::{close, names};
 use crate::css::Animation;
 use crate::focus::Focus;
@@ -102,7 +103,8 @@ pub struct Pane {
     pub(crate) commits: u64,
     is_resized: bool,
     is_late: bool,
-    asked: Option<(Serial, Duration)>,
+    pub(crate) asked: Option<(Serial, Duration)>,
+    pub(crate) chosen: Option<Chosen>,
     base: Point<i32, Logical>,
     floating: Area,
     edges: Edges,
@@ -234,6 +236,7 @@ impl Pane {
             is_resized: false,
             is_late: false,
             asked: None,
+            chosen: None,
             floating: if mode == Mode::Floating {
                 area
             } else {
@@ -1133,6 +1136,7 @@ impl State {
             self.leave_fullscreen_in(number);
             if let Some(pane) = self.pane_mut(window) {
                 pane.is_fullscreen = is_fullscreen;
+                pane.chosen = None;
             }
             self.arrange();
             if is_fullscreen {
@@ -1151,7 +1155,7 @@ impl State {
 
     pub fn toggle_fullscreen_of(&mut self, window: &Window) {
         let is_fullscreen = self.pane(window).is_some_and(|pane| pane.is_fullscreen);
-        self.set_fullscreen(window, !is_fullscreen);
+        self.choose_fullscreen(window, !is_fullscreen);
     }
 
     pub fn toggle_floating(&mut self) {

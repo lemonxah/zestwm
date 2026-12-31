@@ -49,7 +49,8 @@ use smithay::wayland::selection::primary_selection::{
 };
 use smithay::wayland::shell::xdg::decoration::XdgDecorationHandler;
 use smithay::wayland::shell::xdg::{
-    PopupSurface, PositionerState, ShellClient, ToplevelSurface, XdgShellHandler, XdgShellState,
+    Configure, PopupSurface, PositionerState, ShellClient, ToplevelSurface, XdgShellHandler,
+    XdgShellState,
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::xdg_activation::{
@@ -481,7 +482,13 @@ impl XdgShellHandler for State {
 
     fn unfullscreen_request(&mut self, toplevel: ToplevelSurface) {
         if let Some(window) = self.window_of(&toplevel) {
-            self.set_fullscreen(&window, false);
+            self.leaves_fullscreen(&window);
+        }
+    }
+
+    fn ack_configure(&mut self, surface: WlSurface, configure: Configure) {
+        if let Configure::Toplevel(configure) = configure {
+            self.has_taken(&surface, &configure);
         }
     }
 

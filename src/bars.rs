@@ -304,7 +304,7 @@ impl State {
             Deed::None => {}
             Deed::Maximise => self.maximise(window, None),
             Deed::Aside => self.put_aside(window),
-            Deed::Fullscreen => self.set_fullscreen(window, true),
+            Deed::Fullscreen => self.choose_fullscreen(window, true),
             Deed::Tab => {
                 self.focus(Some(window.clone()));
                 self.turn_tab();

@@ -12,7 +12,7 @@ mod split;
 mod words;
 
 pub use description::{
-    Align, BarScreen, Bars, Button, Card, Changes, Choice, Description, Field, Group, Health,
+    Align, BarScreen, Bars, Button, Card, Changes, Choice, Description, Field, Free, Group, Health,
     Input, Item, Kind, Live, Monitor, Own, PROTOCOL, Page, Piece, Sample, Sets, Shape, Step, Strip,
     StripLook, Tab, Typed, View, When, is_a_colour,
 };

@@ -263,8 +263,24 @@ pub struct Field {
     pub keys: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub second: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free: Option<Free>,
     #[serde(flatten)]
     pub kind: Kind,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Free {
+    pub min: f64,
+    pub max: f64,
+    #[serde(default = "once")]
+    pub times: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+}
+
+const fn once() -> f64 {
+    1.0
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
@@ -408,6 +424,8 @@ pub enum Typed {
 pub struct Choice {
     pub value: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -576,6 +594,28 @@ impl When {
     }
 }
 
+fn rounded(number: f64, places: i32) -> f64 {
+    let factor = 10f64.powi(places);
+    (number * factor).round() / factor
+}
+
+impl Free {
+    pub fn fits(&self, value: &str) -> bool {
+        let number = value.parse::<f64>();
+        number.is_ok_and(|number| (self.min..=self.max).contains(&number))
+    }
+
+    pub fn shown(&self, value: &str) -> Option<String> {
+        let number = value.parse::<f64>().ok()?;
+        Some(rounded(number * self.times, 2).to_string())
+    }
+
+    pub fn value(&self, words: &str) -> Option<String> {
+        let number = words.parse::<f64>().ok()?;
+        Some(rounded(number / self.times, 6).to_string())
+    }
+}
+
 impl Input {
     pub fn accepts(&self, words: &str) -> bool {
         match &self.kind {
@@ -613,9 +653,10 @@ impl Field {
             Kind::Number { min, max, .. } => value
                 .as_f64()
                 .is_some_and(|number| (*min..=*max).contains(&number)),
-            Kind::Choice { options, .. } => {
-                text.is_some_and(|text| options.iter().any(|option| option.value == text))
-            }
+            Kind::Choice { options, .. } => text.is_some_and(|text| {
+                let is_free = self.free.as_ref().is_some_and(|free| free.fits(text));
+                is_free || options.iter().any(|option| option.value == text)
+            }),
             Kind::Several { options }
             | Kind::List { options, .. }
             | Kind::Share { options, .. } => texts(value).is_some_and(|chosen| {
@@ -673,6 +714,14 @@ impl Field {
                 return is_wrong.then(|| format!("the value of {id} does not fit its type"));
             }
             Kind::Number { min, max, step, .. } if min >= max || *step <= 0.0 => {
+                return Some(format!("{id} has a wrong range"));
+            }
+            Kind::Choice { .. }
+                if self
+                    .free
+                    .as_ref()
+                    .is_some_and(|free| free.min >= free.max || free.times <= 0.0) =>
+            {
                 return Some(format!("{id} has a wrong range"));
             }
             Kind::Monitors { monitors, .. } => {
@@ -1161,6 +1210,42 @@ mod tests {
         ] {
             let error = Description::read(text(on, parts, same).as_bytes()).unwrap_err();
             assert!(error.contains("does not choose"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_free_choice_takes_numbers_between_its_options() {
+        let field = |free: Value| {
+            json!([{"id": "a", "label": "A", "type": "choice", "value": "1.3", "usual": "1",
+                "options": [{"value": "1", "label": "100%"}], "free": free}])
+        };
+        let known = read(&field(
+            json!({"min": 0.5, "max": 4, "times": 100, "unit": "%"}),
+        ));
+        let known = known.unwrap();
+        assert_eq!(known.mistakes(), Vec::<String>::new());
+        let settled = |value: &str| {
+            let changes = Changes::from([("a".to_owned(), value.into())]);
+            known.settled(changes).is_ok()
+        };
+        assert!(["1", "0.5", "1.3333", "4"].into_iter().all(settled));
+        assert!(
+            !["0.49", "4.01", "", ".", "a", "NaN", "inf"]
+                .into_iter()
+                .any(settled)
+        );
+        let free = known.field("a").unwrap().free.clone().unwrap();
+        for (words, value) in [("130", "1.3"), ("110", "1.1"), ("133.33", "1.3333")] {
+            assert_eq!(free.value(words).as_deref(), Some(value));
+            assert_eq!(free.shown(value).as_deref(), Some(words));
+        }
+        assert_eq!(free.shown("1.333333").as_deref(), Some("133.33"));
+        assert_eq!(free.value("."), None);
+        for wrong in [
+            json!({"min": 4, "max": 1}),
+            json!({"min": 1, "max": 4, "times": 0}),
+        ] {
+            assert_eq!(read(&field(wrong)).unwrap_err(), "a has a wrong range");
         }
     }
 

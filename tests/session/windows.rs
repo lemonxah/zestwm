@@ -112,6 +112,69 @@ fn fullscreen_covers_the_screen_and_returns_to_the_tile() {
 }
 
 #[test]
+fn a_late_answer_does_not_end_the_fullscreen_the_user_chose() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (game, window) = app.open(&mut desk);
+    let before = desk.area(&window);
+    game.toplevel.set_fullscreen(None);
+    app.settle(&mut desk);
+    desk.state.toggle_fullscreen_of(&window);
+    app.settle(&mut desk);
+    assert_eq!(desk.area(&window), before);
+    game.toplevel.unset_fullscreen();
+    app.connection.flush().unwrap();
+    desk.state.toggle_fullscreen_of(&window);
+    app.settle(&mut desk);
+    assert!(desk.is_fullscreen(&window));
+    assert!(app.seen.is_fullscreen[game.id]);
+    assert_eq!(app.seen.sizes[game.id], SCREEN);
+    desk.state.toggle_fullscreen_of(&window);
+    app.settle(&mut desk);
+    assert!(!desk.is_fullscreen(&window));
+    assert_eq!(desk.area(&window), before);
+}
+
+#[test]
+fn a_program_that_restores_its_size_stays_in_the_chosen_fullscreen() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (game, window) = app.open(&mut desk);
+    desk.state.toggle_fullscreen_of(&window);
+    app.settle(&mut desk);
+    for _ in 0..4 {
+        let told = app.seen.told[game.id];
+        game.toplevel.unset_fullscreen();
+        app.settle(&mut desk);
+        assert!(desk.is_fullscreen(&window));
+        assert!(app.seen.is_fullscreen[game.id]);
+        assert_eq!(app.seen.told[game.id], told + 1);
+    }
+    game.toplevel.unset_fullscreen();
+    app.settle(&mut desk);
+    assert!(!desk.is_fullscreen(&window));
+}
+
+#[test]
+fn a_program_can_leave_the_fullscreen_the_user_chose_later() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (game, window) = app.open(&mut desk);
+    desk.state.toggle_fullscreen_of(&window);
+    app.settle(&mut desk);
+    std::thread::sleep(Duration::from_millis(1100));
+    game.toplevel.unset_fullscreen();
+    app.settle(&mut desk);
+    assert!(!desk.is_fullscreen(&window));
+    game.toplevel.set_fullscreen(None);
+    app.settle(&mut desk);
+    assert!(desk.is_fullscreen(&window));
+    game.toplevel.unset_fullscreen();
+    app.settle(&mut desk);
+    assert!(!desk.is_fullscreen(&window));
+}
+
+#[test]
 fn a_game_can_start_in_fullscreen() {
     let mut desk = Desk::new();
     let mut app = App::new(&mut desk);

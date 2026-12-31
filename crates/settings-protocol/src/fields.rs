@@ -1,6 +1,6 @@
 use crate::{
-    Button, Choice, Field, Group, Health, Input, Item, Kind, Live, Monitor, Page, Sets, Step, Tab,
-    Typed, When,
+    Button, Choice, Field, Free, Group, Health, Input, Item, Kind, Live, Monitor, Page, Sets, Step,
+    Tab, Typed, When,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -290,6 +290,7 @@ impl Field {
             drawn: false,
             keys: false,
             second: None,
+            free: None,
             kind,
         }
     }
@@ -407,6 +408,33 @@ impl Field {
             unset: None,
         };
         Self::new(id, label, value.into(), usual, kind)
+    }
+
+    pub fn free_choice(
+        id: &str,
+        label: &str,
+        value: &str,
+        usual: &str,
+        options: Vec<Choice>,
+        free: Free,
+    ) -> Self {
+        let mut options = options;
+        if !options.iter().any(|option| option.value == value) {
+            let number = free.shown(value).unwrap_or_else(|| value.to_owned());
+            let unit = free.unit.as_deref().unwrap_or_default();
+            options.push(Choice {
+                hidden: true,
+                ..Choice::new(value, format!("{number}{unit}"))
+            });
+        }
+        let kind = Kind::Choice {
+            options,
+            unset: None,
+        };
+        Self {
+            free: Some(free),
+            ..Self::new(id, label, value.into(), usual.into(), kind)
+        }
     }
 
     pub fn spread(mut self) -> Self {
@@ -600,6 +628,37 @@ mod tests {
         assert_eq!(description.mistakes(), Vec::<String>::new());
         let text = serde_json::to_vec(&description).unwrap();
         assert_eq!(Description::read(&text).unwrap(), description);
+    }
+
+    #[test]
+    fn a_free_value_is_a_hidden_option() {
+        let field = |value: &str| {
+            let free = Free {
+                min: 0.5,
+                max: 4.0,
+                times: 100.0,
+                unit: Some("%".into()),
+            };
+            let options = Choice::list(&[("1", "100%")]);
+            Field::free_choice("a", "A", value, "1", options, free)
+        };
+        let options = |value: &str| match field(value).kind {
+            Kind::Choice { options, .. } => options,
+            _ => Vec::new(),
+        };
+        assert_eq!(options("1").len(), 1);
+        for (value, label) in [("1.3", "130%"), ("5", "500%")] {
+            let options = options(value);
+            assert_eq!((options.len(), options[1].hidden), (2, true));
+            assert_eq!(options[1].label, label);
+            let page = Page::new("P", vec![Group::new("", vec![field(value)])]);
+            let known = Description {
+                protocol: PROTOCOL,
+                problem: None,
+                pages: vec![page],
+            };
+            assert_eq!(known.mistakes(), Vec::<String>::new());
+        }
     }
 
     #[test]

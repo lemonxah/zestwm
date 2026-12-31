@@ -289,8 +289,9 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
                 let monitor =
                     output.and_then(|output| Some(state.monitor_with(&output)?.name.clone()));
                 state.set_fullscreen_on(&window, monitor);
+                state.keep_choice(&window);
             }
-            Request::UnsetFullscreen => state.set_fullscreen(&window, false),
+            Request::UnsetFullscreen => state.choose_fullscreen(&window, false),
             _ => {}
         }
     }

@@ -241,7 +241,7 @@ impl XwmHandler for State {
 
     fn unfullscreen_request(&mut self, _: XwmId, surface: X11Surface) {
         if let Some(window) = self.x11_window(&surface) {
-            self.set_fullscreen(&window, false);
+            self.leaves_fullscreen(&window);
         }
     }
 

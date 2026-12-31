@@ -2103,6 +2103,23 @@ mod tests {
     }
 
     #[test]
+    fn a_scale_between_the_offered_ones_is_kept() {
+        let folder = Folder::new("custom-scale");
+        let mut settings = with_screens(&folder);
+        let id = "displays.DP-3.scale";
+        for wrong in ["0.4", "4.1", "", "wide"] {
+            let refused = apply(&mut settings, json!({ id: wrong }));
+            assert!(refused.is_err(), "{wrong}");
+        }
+        assert!(!can_keep(&mut settings));
+        apply(&mut settings, json!({ id: "1.3" })).unwrap();
+        assert_eq!(value(&mut settings, id), json!("1.3"));
+        assert_eq!(settings.describe().mistakes(), Vec::<String>::new());
+        settings.run(displays::KEEP).unwrap();
+        assert_eq!(file(&settings), "[displays.DP-3]\nscale = 1.3\n");
+    }
+
+    #[test]
     fn a_new_mode_goes_back_when_it_is_not_kept() {
         let folder = Folder::new("undone");
         let mut settings = with_screens(&folder);
