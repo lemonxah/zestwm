@@ -47,7 +47,7 @@ pub enum Action {
 
 type Words = (&'static str, &'static str, &'static str);
 
-const WORKSPACES: [Words; 9] = [
+const WORKSPACES: [Words; 10] = [
     ("workspace-1", "Go to workspace 1", "Super+1"),
     ("workspace-2", "Go to workspace 2", "Super+2"),
     ("workspace-3", "Go to workspace 3", "Super+3"),
@@ -57,8 +57,9 @@ const WORKSPACES: [Words; 9] = [
     ("workspace-7", "Go to workspace 7", "Super+7"),
     ("workspace-8", "Go to workspace 8", "Super+8"),
     ("workspace-9", "Go to workspace 9", "Super+9"),
+    ("workspace-10", "Go to workspace 10", "Super+0"),
 ];
-const MOVES: [Words; 9] = [
+const MOVES: [Words; 10] = [
     (
         "move-to-workspace-1",
         "Move the window to workspace 1",
@@ -104,6 +105,11 @@ const MOVES: [Words; 9] = [
         "Move the window to workspace 9",
         "Super+Shift+9",
     ),
+    (
+        "move-to-workspace-10",
+        "Move the window to workspace 10",
+        "Super+Shift+0",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,7 +129,7 @@ pub struct Keys {
 }
 
 impl Action {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 56] = [
         Self::Terminal,
         Self::Close,
         Self::Fullscreen,
@@ -163,6 +169,7 @@ impl Action {
         Self::Workspace(7),
         Self::Workspace(8),
         Self::Workspace(9),
+        Self::Workspace(10),
         Self::MoveToWorkspace(1),
         Self::MoveToWorkspace(2),
         Self::MoveToWorkspace(3),
@@ -172,6 +179,7 @@ impl Action {
         Self::MoveToWorkspace(7),
         Self::MoveToWorkspace(8),
         Self::MoveToWorkspace(9),
+        Self::MoveToWorkspace(10),
         Self::ZoomIn,
         Self::ZoomOut,
         Self::ZoomOff,
@@ -181,7 +189,7 @@ impl Action {
     ];
 
     fn words(self) -> Words {
-        let numbered = |words: [Words; 9], number: u32| {
+        let numbered = |words: [Words; 10], number: u32| {
             words[usize::try_from(number).unwrap_or(1).clamp(1, words.len()) - 1]
         };
         match self {

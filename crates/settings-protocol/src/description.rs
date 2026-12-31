@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::PathBuf;
 
 pub const PROTOCOL: u32 = 1;
@@ -20,6 +21,8 @@ pub struct Description {
 pub struct Page {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -31,6 +34,8 @@ pub struct Page {
     pub picker: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub columns: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -109,6 +114,8 @@ pub struct Strip {
     pub wide: String,
     pub text: String,
     pub opacity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<StripLook>,
     pub lists: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub samples: BTreeMap<String, Sample>,
@@ -118,6 +125,31 @@ pub struct Strip {
 
 fn is_zero(count: &usize) -> bool {
     *count == 0
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct StripLook {
+    pub colour: String,
+    pub second: String,
+    pub text: String,
+    pub border: String,
+    pub line: String,
+    pub corners: String,
+    pub glow: String,
+}
+
+impl StripLook {
+    pub(crate) fn ids(&mut self) -> [&mut String; 7] {
+        [
+            &mut self.colour,
+            &mut self.second,
+            &mut self.text,
+            &mut self.border,
+            &mut self.line,
+            &mut self.corners,
+            &mut self.glow,
+        ]
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
@@ -291,6 +323,8 @@ pub enum Kind {
         offers: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         round: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chooser: Option<String>,
     },
     Monitors {
         monitors: Vec<Monitor>,
@@ -680,6 +714,10 @@ impl Tab {
 }
 
 impl Page {
+    pub fn entry(&self) -> &str {
+        self.under.as_deref().unwrap_or(&self.title)
+    }
+
     pub fn item(&self, id: &str) -> Option<&Item> {
         self.items.iter().find(|item| item.id == id)
     }
@@ -798,10 +836,20 @@ impl Strip {
         let is_choice = |kind: &Kind| matches!(kind, Kind::Choice { .. });
         let is_number = |kind: &Kind| matches!(kind, Kind::Number { .. });
         let is_list = |kind: &Kind| matches!(kind, Kind::List { .. });
+        let is_colour = |kind: &Kind| matches!(kind, Kind::Colour);
+        let look = self.look.iter();
+        let colours = look.clone().flat_map(|look| {
+            let colours = [&look.colour, &look.second, &look.text, &look.line];
+            colours.into_iter()
+        });
+        let colours = colours.filter(|id| !is(id, is_colour));
+        let colours = colours.map(|id| format!("{id} is not a colour"));
+        let sizes = look.flat_map(|look| [&look.border, &look.corners, &look.glow]);
         let choices = [&self.edge, &self.style].into_iter();
         let choices = choices.filter(|id| !is(id, is_choice));
         let choices = choices.map(|id| format!("{id} is not a choice"));
         let numbers = [&self.high, &self.wide, &self.text, &self.opacity].into_iter();
+        let numbers = numbers.chain(sizes);
         let numbers = numbers.filter(|id| !is(id, is_number));
         let numbers = numbers.map(|id| format!("{id} is not a number"));
         let pictures = self.samples.values();
@@ -810,6 +858,7 @@ impl Strip {
         let lists = lists.filter(|id| !is(id, is_list));
         let lists = lists.map(|id| format!("{id} is not a list"));
         let count = (self.lists.len() != 3).then(|| "a bar has three lists".to_owned());
+        let numbers = numbers.chain(colours);
         choices.chain(numbers).chain(lists).chain(count).collect()
     }
 }
@@ -852,6 +901,23 @@ impl Bars {
 }
 
 impl Description {
+    pub fn beside(&self, page: usize) -> Range<usize> {
+        let under = |at: usize| self.pages.get(at).and_then(|page| page.under.as_ref());
+        let Some(own) = under(page) else {
+            return page..page + 1;
+        };
+        let from = (0..page).rev().take_while(|at| under(*at) == Some(own));
+        let to = (page..self.pages.len()).take_while(|at| under(*at) == Some(own));
+        from.last().unwrap_or(page)..page + to.count()
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = Range<usize>> {
+        let all = 0..self.pages.len();
+        all.map(|page| (page, self.beside(page)))
+            .filter(|(page, beside)| beside.start == *page)
+            .map(|(_, beside)| beside)
+    }
+
     pub fn read(text: &[u8]) -> Result<Self, String> {
         #[derive(Deserialize)]
         struct Version {

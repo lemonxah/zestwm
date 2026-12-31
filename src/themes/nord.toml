@@ -1,0 +1,42 @@
+name = "Nord"
+about = "Cool blues, thin borders and small corners."
+
+[windows]
+border = 1
+rounding = 5
+active = "accent"
+inactive = "border"
+
+[bars]
+height = 28
+active = "surface-raised"
+active-end = "surface-raised"
+inactive = "surface"
+inactive-end = "surface"
+gradient = "none"
+opacity = 88
+inactive-opacity = 80
+blur = true
+shine = 0
+text-shadow = 0
+button-shape = "rounded"
+button-size = 18
+button-space = 8
+
+[colours]
+background = "#2e3440"
+surface = "#3b4252"
+surface-raised = "#434c5e"
+text = "#eceff4"
+text-muted = "#d0d7e3"
+accent = "#88c0d0"
+accent-second = "#b8c9e0"
+accent-text = "#263238"
+border = "#56607a"
+success = "#a3be8c"
+warning = "#ebcb8b"
+danger = "#eba6ad"
+
+[shell]
+bar = "flat"
+notifications = "flat"

@@ -24,6 +24,8 @@ pub struct Drawn {
     pub picture: PathBuf,
     #[serde(default)]
     pub values: Changes,
+    #[serde(default, skip_serializing_if = "Changes::is_empty")]
+    pub usual: Changes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }

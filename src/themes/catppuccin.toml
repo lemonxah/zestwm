@@ -1,0 +1,64 @@
+name = "Catppuccin"
+about = "Pastel colours, large corners and coloured dots."
+
+[windows]
+border = 2
+rounding = 12
+active = "accent"
+inactive = "surface-raised"
+
+[bars]
+height = 32
+active = "surface"
+active-end = "surface"
+inactive = "background"
+inactive-end = "background"
+gradient = "none"
+opacity = 100
+inactive-opacity = 100
+blur = false
+shine = 0
+text-shadow = 0
+button-size = 16
+button-space = 8
+margin = 8
+button-plate = "always"
+button-sign = "hover"
+aside = "warning"
+maximise = "success"
+fullscreen = "accent"
+tab = "accent-second"
+close = "danger"
+inactive-button = "surface-raised"
+
+[colours]
+background = "#1e1e2e"
+surface = "#282839"
+surface-raised = "#313244"
+text = "#cdd6f4"
+text-muted = "#bac2de"
+accent = "#cba6f7"
+accent-second = "#89b4fa"
+accent-text = "#1e1e2e"
+border = "#45475a"
+success = "#a6e3a1"
+warning = "#f9e2af"
+danger = "#f38ba8"
+
+[light]
+background = "#eff1f5"
+surface = "#e6e9ef"
+surface-raised = "#dce0e8"
+text = "#42455c"
+text-muted = "#5c5f77"
+accent = "#8839ef"
+accent-second = "#1e66f5"
+accent-text = "#ffffff"
+border = "#bcc0cc"
+success = "#2a701d"
+warning = "#8a5410"
+danger = "#c20e36"
+
+[shell]
+bar = "round"
+notifications = "round"

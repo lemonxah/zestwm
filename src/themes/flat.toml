@@ -1,0 +1,47 @@
+name = "Flat"
+about = "Opaque title bars in one colour."
+
+[bars]
+height = 28
+active = "accent 25% surface"
+inactive = "background"
+gradient = "none"
+opacity = 100
+inactive-opacity = 100
+blur = false
+shine = 0
+line = 0
+text-shadow = 0
+left = ""
+
+[colours]
+background = "#16181d"
+surface = "#20232a"
+surface-raised = "#2b2f38"
+text = "#e4e7ec"
+text-muted = "#b0b7c3"
+accent = "#6ea8fe"
+accent-second = "#8be0c8"
+accent-text = "#06234d"
+border = "#3c424e"
+success = "#74d99f"
+warning = "#f0c95c"
+danger = "#ff8f8f"
+
+[light]
+background = "#f6f7f9"
+surface = "#eaecf0"
+surface-raised = "#dfe2e8"
+text = "#1d2129"
+text-muted = "#505968"
+accent = "#1a5fd0"
+accent-second = "#0b6b57"
+accent-text = "#ffffff"
+border = "#bfc5d0"
+success = "#1b6b3a"
+warning = "#775700"
+danger = "#b42318"
+
+[shell]
+bar = "flat"
+notifications = "flat"

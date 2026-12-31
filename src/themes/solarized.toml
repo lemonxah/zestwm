@@ -1,0 +1,58 @@
+name = "Solarized"
+about = "Square buttons and a line below the bar."
+
+[windows]
+border = 2
+rounding = 3
+active = "accent"
+inactive = "border"
+
+[bars]
+height = 28
+active = "surface"
+active-end = "surface"
+inactive = "background"
+inactive-end = "background"
+gradient = "none"
+opacity = 100
+inactive-opacity = 100
+blur = false
+shine = 0
+text-shadow = 0
+line = 3
+line-colour = "accent"
+button-shape = "square"
+button-size = 18
+button-space = 8
+
+[colours]
+background = "#002b36"
+surface = "#073642"
+surface-raised = "#0d404d"
+text = "#c3cfcf"
+text-muted = "#9db1b3"
+accent = "#2aa198"
+accent-second = "#6cb6e8"
+accent-text = "#001f27"
+border = "#2f5661"
+success = "#9fb300"
+warning = "#d9a514"
+danger = "#f28b82"
+
+[light]
+background = "#fdf6e3"
+surface = "#eee8d5"
+surface-raised = "#e4decb"
+text = "#3f535b"
+text-muted = "#50646c"
+accent = "#14716a"
+accent-second = "#1e6fa8"
+accent-text = "#ffffff"
+border = "#c9c3b0"
+success = "#566300"
+warning = "#7d5e00"
+danger = "#b8241f"
+
+[shell]
+bar = "outline"
+notifications = "outline"

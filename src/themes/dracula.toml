@@ -1,0 +1,56 @@
+name = "Dracula"
+about = "Purple and pink on a dark ground, with a gradient."
+
+[windows]
+border = 2
+rounding = 8
+active = "accent"
+inactive = "border"
+
+[bars]
+height = 30
+active = "accent 38% surface"
+active-end = "accent-second 26% surface"
+inactive = "background"
+inactive-end = "background"
+gradient = "across"
+opacity = 100
+inactive-opacity = 100
+blur = false
+shine = 0
+text-shadow = 0
+button-shape = "rounded"
+button-size = 20
+button-opacity = 25
+
+[colours]
+background = "#282a36"
+surface = "#313341"
+surface-raised = "#3b3e4f"
+text = "#f8f8f2"
+text-muted = "#bdc3dc"
+accent = "#bd93f9"
+accent-second = "#ff79c6"
+accent-text = "#21222c"
+border = "#565970"
+success = "#50fa7b"
+warning = "#f1fa8c"
+danger = "#ff7a7a"
+
+[light]
+background = "#fffbeb"
+surface = "#f3efde"
+surface-raised = "#e8e3d0"
+text = "#1f1f1f"
+text-muted = "#5c573f"
+accent = "#644ac9"
+accent-second = "#a3144d"
+accent-text = "#ffffff"
+border = "#cfcfde"
+success = "#14710a"
+warning = "#7a5c0b"
+danger = "#b8301f"
+
+[shell]
+bar = "gradient"
+notifications = "gradient"

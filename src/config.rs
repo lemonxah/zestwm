@@ -4,13 +4,14 @@ use crate::displays::Displays;
 use crate::layouts::{Layout, Way};
 use crate::motion::Curve;
 use crate::palette::{self, Palette, USUAL_FILE};
+use crate::particles::Falling;
 use crate::picker::{Format, SIZES, ZOOMS};
 use crate::player::keys_in;
 use crate::rules::{self, Rule};
 use crate::style::{Bars, Sketch};
 use serde::Deserialize;
 use smithay::input::keyboard::{XkbConfig, xkb};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,8 @@ pub const BLUR_SIZES: (i32, i32) = (1, 20);
 pub const BLUR_PASSES: (i32, i32) = (1, 6);
 pub const NOISES: (i32, i32) = (0, 20);
 pub const PACES: (i32, i32) = (20, 400);
+pub const DIMS: (i32, i32) = (5, 80);
+pub const AMOUNTS: (i32, i32) = (10, 200);
 pub const DELAYS: (i32, i32) = (100, 2000);
 pub const RATES: (i32, i32) = (1, 100);
 pub const SPEEDS: (i32, i32) = (-100, 100);
@@ -48,6 +51,8 @@ pub struct Config {
     pub shadow: Shadow,
     pub glow: Glow,
     pub blur: Blur,
+    pub dim: Dim,
+    pub particles: Particles,
     pub animations: Animations,
     pub panels: Panels,
     pub keyboard: Keyboard,
@@ -69,6 +74,8 @@ pub struct Config {
     pub displays: Displays,
     #[serde(skip)]
     pub off: Off,
+    #[serde(skip)]
+    pub set: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -98,6 +105,7 @@ pub struct Layouts {
 #[serde(default, rename_all = "kebab-case")]
 pub struct Theme {
     pub name: String,
+    pub dynamic: bool,
     pub colours: String,
     pub style: String,
 }
@@ -142,6 +150,22 @@ pub struct Blur {
     pub noise: i32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Dim {
+    pub enabled: bool,
+    pub strength: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Particles {
+    pub enabled: bool,
+    pub kind: Falling,
+    pub amount: i32,
+    pub colour: String,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Opening {
@@ -172,6 +196,7 @@ pub struct Animations {
     pub workspaces: Switching,
     pub panels: bool,
     pub wobble: bool,
+    pub dodge: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -274,6 +299,7 @@ impl Default for Theme {
     fn default() -> Self {
         Self {
             name: "glass".into(),
+            dynamic: true,
             colours: USUAL_FILE.into(),
             style: "zestwm/style.css".into(),
         }
@@ -328,6 +354,26 @@ impl Default for Blur {
     }
 }
 
+impl Default for Dim {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            strength: 25,
+        }
+    }
+}
+
+impl Default for Particles {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            kind: Falling::default(),
+            amount: 60,
+            colour: "accent".into(),
+        }
+    }
+}
+
 impl Default for Animations {
     fn default() -> Self {
         Self {
@@ -339,6 +385,7 @@ impl Default for Animations {
             workspaces: Switching::default(),
             panels: true,
             wobble: false,
+            dodge: true,
         }
     }
 }
@@ -454,6 +501,13 @@ pub(crate) fn within(name: &str, number: i32, (min, max): (i32, i32)) -> Result<
     }
 }
 
+fn set_in(text: &str) -> BTreeSet<String> {
+    let document = text.parse::<DocumentMut>().unwrap_or_default();
+    let own = document.get("windows").and_then(Item::as_table_like);
+    let own = own.into_iter().flat_map(|own| own.iter());
+    own.map(|(name, _)| format!("windows.{name}")).collect()
+}
+
 fn switched_off(text: &str) -> Off {
     let document = text.parse::<DocumentMut>().unwrap_or_default();
     let is_off = |section: &str, name: &str| {
@@ -475,6 +529,7 @@ impl Config {
         let mut config: Self =
             toml_edit::de::from_str(text).map_err(|error| error.message().to_owned())?;
         config.off = switched_off(text);
+        config.set = set_in(text);
         within("windows.gap", config.windows.gap, GAPS)?;
         within("windows.outer-gap", config.windows.outer_gap, GAPS)?;
         within("windows.border", config.windows.border, BORDERS)?;
@@ -496,6 +551,8 @@ impl Config {
         within("blur.passes", config.blur.passes, BLUR_PASSES)?;
         within("blur.vibrancy", config.blur.vibrancy, PERCENTS)?;
         within("blur.noise", config.blur.noise, NOISES)?;
+        within("dim.strength", config.dim.strength, DIMS)?;
+        within("particles.amount", config.particles.amount, AMOUNTS)?;
         within("animations.speed", config.animations.speed, PACES)?;
         within(
             "keyboard.repeat-delay",
@@ -538,6 +595,7 @@ impl Config {
             &config.gradient.end,
             &config.shadow.colour,
             &config.glow.colour,
+            &config.particles.colour,
         ] {
             palette::check(text)?;
         }
@@ -558,6 +616,7 @@ impl Config {
             &mut self.gradient.end,
             &mut self.shadow.colour,
             &mut self.glow.colour,
+            &mut self.particles.colour,
         ] {
             *text = palette.dyed(text);
         }

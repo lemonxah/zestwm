@@ -21,6 +21,8 @@ use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_v1::ExtSessionLockV1;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1;
+use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
+use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor, Gravity, XdgPositioner};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -31,6 +33,8 @@ pub struct Seen {
     pub keys: Vec<(u32, bool)>,
     pub is_asked_to_close: bool,
     pub active: Vec<bool>,
+    pub clicked: Vec<WlSurface>,
+    pointed: Option<WlSurface>,
     pressed: u32,
     configured: Option<u32>,
 }
@@ -110,6 +114,31 @@ impl Window {
                 self.draw();
             }
         }
+    }
+
+    pub fn open_menu(
+        &mut self,
+        (x, y): (i32, i32),
+        size: (i32, i32),
+        colour: [u8; 3],
+    ) -> WlSurface {
+        let own = self.queue.handle();
+        let compositor: WlCompositor = self.globals.bind(&own, 4..=4, ()).unwrap();
+        let shell: XdgWmBase = self.globals.bind(&own, 1..=1, ()).unwrap();
+        let place = shell.create_positioner(&own, ());
+        place.set_size(size.0, size.1);
+        place.set_anchor_rect(x, y, 1, 1);
+        place.set_anchor(Anchor::TopLeft);
+        place.set_gravity(Gravity::BottomRight);
+        let menu = compositor.create_surface(&own, ());
+        let role = shell.get_xdg_surface(&menu, &own, ());
+        role.get_popup(Some(&self.shell), &place, &own, ());
+        menu.commit();
+        self.queue.roundtrip(&mut self.seen).unwrap();
+        role.ack_configure(self.seen.configured.take().unwrap());
+        self.fill(&menu, size, colour);
+        self.settle();
+        menu
     }
 
     pub fn lives(&mut self) -> bool {
@@ -261,8 +290,16 @@ impl Dispatch<WlPointer, ()> for Seen {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Button { serial, .. } = event {
-            seen.pressed = serial;
+        match event {
+            wl_pointer::Event::Enter { surface, .. } => seen.pointed = Some(surface),
+            wl_pointer::Event::Leave { .. } => seen.pointed = None,
+            wl_pointer::Event::Button { serial, state, .. } => {
+                seen.pressed = serial;
+                if state == WEnum::Value(wl_pointer::ButtonState::Pressed) {
+                    seen.clicked.extend(seen.pointed.clone());
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -284,6 +321,8 @@ delegate_noop!(Seen: ignore ExtSessionLockV1);
 delegate_noop!(Seen: ignore ZxdgDecorationManagerV1);
 delegate_noop!(Seen: ignore ZxdgToplevelDecorationV1);
 delegate_noop!(Seen: ignore WlCompositor);
+delegate_noop!(Seen: ignore XdgPositioner);
+delegate_noop!(Seen: ignore XdgPopup);
 delegate_noop!(Seen: ignore WlDataDeviceManager);
 delegate_noop!(Seen: ignore WlDataDevice);
 delegate_noop!(Seen: ignore WlSurface);

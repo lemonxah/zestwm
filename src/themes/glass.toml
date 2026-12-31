@@ -1,0 +1,34 @@
+name = "Glass"
+about = "Blurred title bars with light on the upper part."
+
+[colours]
+background = "#0f1418"
+surface = "#1a2127"
+surface-raised = "#252e35"
+text = "#e6ecf0"
+text-muted = "#b3c0c9"
+accent = "#4fc3f7"
+accent-second = "#b39ddb"
+accent-text = "#00293a"
+border = "#3a464f"
+success = "#7ddba3"
+warning = "#f2c94c"
+danger = "#ff8a8a"
+
+[light]
+background = "#f3f6f8"
+surface = "#e6ebef"
+surface-raised = "#dbe2e8"
+text = "#1b2329"
+text-muted = "#4a5863"
+accent = "#00658c"
+accent-second = "#6750a4"
+accent-text = "#ffffff"
+border = "#b9c4cc"
+success = "#17693a"
+warning = "#7a5900"
+danger = "#b3261e"
+
+[shell]
+bar = "glass"
+notifications = "glass"

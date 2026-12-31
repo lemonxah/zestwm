@@ -1,0 +1,57 @@
+name = "Everforest"
+about = "Soft greens, with the title on the left."
+
+[windows]
+border = 3
+rounding = 10
+active = "accent 70% surface"
+inactive = "surface-raised"
+
+[bars]
+height = 32
+title = "left"
+active = "surface-raised"
+active-end = "surface-raised"
+inactive = "surface"
+inactive-end = "surface"
+gradient = "none"
+opacity = 100
+inactive-opacity = 100
+blur = false
+shine = 0
+text-shadow = 0
+button-size = 20
+button-plate = "always"
+button-opacity = 14
+
+[colours]
+background = "#2d353b"
+surface = "#343f44"
+surface-raised = "#3d484d"
+text = "#dfd3b8"
+text-muted = "#b4bfae"
+accent = "#a7c080"
+accent-second = "#7fbbb3"
+accent-text = "#232a2e"
+border = "#4f5b58"
+success = "#a7c080"
+warning = "#dbbc7f"
+danger = "#f19a9c"
+
+[light]
+background = "#fdf6e3"
+surface = "#f4f0d9"
+surface-raised = "#e9e5cc"
+text = "#414b50"
+text-muted = "#57635c"
+accent = "#5c6b00"
+accent-second = "#1f6f93"
+accent-text = "#ffffff"
+border = "#d3cfb4"
+success = "#4a6a10"
+warning = "#805a00"
+danger = "#b5302f"
+
+[shell]
+bar = "flat"
+notifications = "round"

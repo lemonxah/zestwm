@@ -222,7 +222,7 @@ impl State {
 
     fn bar_under(&self, at: Point<f64, Logical>) -> Option<(Window, Over)> {
         self.window_under(at)?;
-        let pane = self.pane_under(at)?;
+        let pane = self.pane_under(at).filter(|_| !self.is_below_a_menu(at))?;
         let bar = pane.bar_area()?.to_f64();
         if !bar.contains(at) {
             return None;

@@ -157,6 +157,38 @@ fn switches_turn_effects_of_a_theme_off() {
 }
 
 #[test]
+fn the_preview_shows_opacity_dimming_and_particles() {
+    let Some((_session, asker)) = start() else {
+        return;
+    };
+    let draw = |more: Value| {
+        let mut changes = json!({"theme.name": "plain", "shadow.enabled": false});
+        let all = changes.as_object_mut().unwrap();
+        all.extend(more.as_object().unwrap().clone());
+        asker.draw(None, changes).unwrap().picture
+    };
+    let usual = draw(json!({}));
+    let unfocused = (60, 45);
+    assert_eq!(at(&usual, unfocused), RED);
+    let dimmed = draw(json!({"dim.enabled": true, "dim.strength": 50}));
+    assert!(at(&dimmed, unfocused)[0].abs_diff(128) <= 2);
+    assert_eq!(at(&dimmed, FOCUSED_BAR), RED);
+    let clear = draw(json!({"windows.inactive-opacity": 50}));
+    assert!(at(&clear, unfocused)[0] < 200);
+    let below = |file: &Path| {
+        let picture = Picture::read(file);
+        let mut all = (230..250).flat_map(|y| (320..880).map(move |x| (x, y)));
+        let ground = picture.at(2, 248);
+        all.any(|(x, y)| picture.at(x, y) != ground)
+    };
+    assert!(!below(&usual));
+    let falling = json!({"particles.enabled": true, "particles.amount": 200});
+    let falling = draw(falling);
+    assert!(below(&falling));
+    assert_eq!(at(&falling, FOCUSED_BAR), RED);
+}
+
+#[test]
 fn themes_are_listed_and_questions_are_checked() {
     let Some((session, asker)) = start() else {
         return;
@@ -174,7 +206,7 @@ fn themes_are_listed_and_questions_are_checked() {
     let glass = find(&all, "glass").unwrap();
     assert_eq!(
         (&glass["label"], &glass["group"]),
-        (&json!("Dynamic"), &json!("Colours of the wallpaper"))
+        (&json!("Glass"), &json!("Built in"))
     );
     assert_eq!(find(&all, "plain").unwrap()["group"], "Your own");
     assert_eq!(asker.describe().mistakes(), Vec::<String>::new());

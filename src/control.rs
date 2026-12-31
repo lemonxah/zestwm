@@ -26,6 +26,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const VARIABLE: &str = "ZESTWM_SOCKET";
 const LONGEST: usize = 64 * 1024;
@@ -36,6 +37,7 @@ pub struct Control {
     told: BTreeMap<u64, Value>,
     captures: BTreeMap<u64, Value>,
     screens: Value,
+    theme: Arc<Value>,
 }
 
 impl Drop for Control {
@@ -108,6 +110,7 @@ impl State {
             told: BTreeMap::new(),
             captures: BTreeMap::new(),
             screens: Value::Null,
+            theme: Arc::default(),
         });
         let source = Generic::new(listener, Interest::READ, Wake::Level);
         self.handle
@@ -174,6 +177,7 @@ impl State {
             let known = self.known_windows();
             let captures = self.known_captures();
             let screens = json!([self.known_monitors(), self.known_workspaces()]);
+            let theme = self.look.theme.clone();
             if let (Some(control), Ok(listener)) = (&mut self.control, stream.try_clone())
                 && send(stream, &json!({"ok": null})).is_ok()
             {
@@ -181,6 +185,7 @@ impl State {
                     control.told = known;
                     control.captures = captures;
                     control.screens = screens;
+                    control.theme = theme;
                 }
                 control.listeners.push(listener);
             }
@@ -238,6 +243,7 @@ impl State {
                 .ok_or_else(|| format!("{id} is not known")),
             ("keyword", [id, value]) => self.keyword(id, value).map(|()| Value::Null),
             ("stylesheet", []) => Ok(json!(&*self.look.text)),
+            ("theme", []) => Ok((*self.look.theme).clone()),
             ("elements", rest @ ([] | [_])) => {
                 let window = match rest.first() {
                     Some(id) => Some(self.window_with(id)?),
@@ -648,10 +654,15 @@ impl State {
         let captures = self.known_captures();
         let (monitors, workspaces) = (self.known_monitors(), self.known_workspaces());
         let screens = json!([monitors, workspaces]);
+        let theme = self.look.theme.clone();
         let Some(control) = &mut self.control else {
             return;
         };
         let mut events = Vec::new();
+        if control.theme != theme {
+            events.push(json!({"event": "theme", "name": theme["name"]}));
+            control.theme = theme;
+        }
         if control.screens != screens {
             control.screens = screens;
             events.push(json!({

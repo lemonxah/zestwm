@@ -1,11 +1,14 @@
-use crate::config::{Config, within};
-use crate::css::{Mood, Off, Sheet, Style, Tree, file_beside, usual};
+use crate::config::{BORDERS, Config, ROUNDINGS, Windows, within};
+use crate::css::{Mood, Off, Sheet, Style, Tree, file_beside, section, usual};
 use crate::dress::{Facts, panel_in};
+use crate::measured::measured;
 use crate::palette::{self, Palette, check, is_light};
 use crate::pictures::{Pictures, pictures_in};
+use crate::presets;
 use serde::Deserialize;
-use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use serde_json::{Map, Value, json};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -23,66 +26,31 @@ const DEEPEST: usize = 8;
 const FILE: &str = "theme.toml";
 const THEMES: &str = "zestwm/themes";
 pub(crate) const SAMPLE: &str = "sample";
+const STYLES_OF_THE_SHELL: [&str; 7] = [
+    "glass",
+    "flat",
+    "transparent",
+    "neon",
+    "outline",
+    "gradient",
+    "round",
+];
+const PARTS_OF_THE_SHELL: [&str; 2] = ["bar", "notifications"];
 
-const OWN_THEMES: [(&str, &str, &str, &str); 4] = [
-    (
-        "glass",
-        "Dynamic",
-        "Glass in the colours of the wallpaper.",
-        "",
-    ),
-    (
-        "flat",
-        "Flat",
-        "Opaque title bars in the colours of the wallpaper.",
-        r##"
-height = 28
-active = "accent 25% surface"
-inactive = "background"
-gradient = "none"
-opacity = 100
-inactive-opacity = 100
-blur = false
-shine = 0
-line = 0
-text-shadow = 0
-left = ""
-"##,
-    ),
-    (
-        "dots",
-        "Coloured dots",
-        "Glass with round, coloured buttons on the left.",
-        r##"
-left = "close, aside, maximise"
-right = ""
-button-size = 14
-button-space = 8
-margin = 8
-button-plate = "always"
-button-sign = "hover"
-close = "#ff5f57"
-aside = "#febc2e"
-maximise = "#28c840"
-fullscreen = "#0a84ff"
-tab = "#bf5af2"
-inactive-button = "text-muted 35% surface"
-"##,
-    ),
-    (
-        "wide",
-        "Wide buttons",
-        "Glass with buttons as high as the bar.",
-        r##"
-height = 32
-title = "left"
-button-shape = "full"
-button-size = 46
-button-space = 0
-margin = 0
-close = "#c42b1c"
-"##,
-    ),
+const OWN_THEMES: [(&str, &str); 13] = [
+    ("glass", include_str!("themes/glass.toml")),
+    ("flat", include_str!("themes/flat.toml")),
+    ("dots", include_str!("themes/dots.toml")),
+    ("wide", include_str!("themes/wide.toml")),
+    ("catppuccin", include_str!("themes/catppuccin.toml")),
+    ("dracula", include_str!("themes/dracula.toml")),
+    ("everforest", include_str!("themes/everforest.toml")),
+    ("gruvbox", include_str!("themes/gruvbox.toml")),
+    ("nord", include_str!("themes/nord.toml")),
+    ("one", include_str!("themes/one.toml")),
+    ("rose-pine", include_str!("themes/rose-pine.toml")),
+    ("solarized", include_str!("themes/solarized.toml")),
+    ("tokyo-night", include_str!("themes/tokyo-night.toml")),
 ];
 
 pub type Sketch = Map<String, Value>;
@@ -162,6 +130,7 @@ choices!(Wheel:
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct Bars {
+    pub preset: String,
     pub tabs: bool,
     pub height: i32,
     pub margin: i32,
@@ -213,6 +182,7 @@ pub struct Look {
     pub sheet: Rc<Sheet>,
     pub text: Arc<str>,
     pub ground: [f32; 4],
+    pub theme: Arc<Value>,
     watched: Vec<PathBuf>,
     seen: u64,
     mark: u64,
@@ -240,6 +210,27 @@ struct About {
     about: String,
     based_on: Option<String>,
     bars: Sketch,
+    windows: Shapes,
+    colours: Option<Texts>,
+    light: Option<Texts>,
+    shell: Texts,
+}
+
+type Texts = BTreeMap<String, String>;
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
+struct Shapes {
+    border: Option<i32>,
+    rounding: Option<i32>,
+    active: Option<String>,
+    inactive: Option<String>,
+}
+
+#[derive(Default)]
+struct Colours {
+    own: Option<Palette>,
+    light: Option<Palette>,
 }
 
 struct Found {
@@ -252,6 +243,7 @@ struct Found {
 impl Default for Bars {
     fn default() -> Self {
         Self {
+            preset: presets::OF_THE_THEME.into(),
             tabs: true,
             height: 30,
             margin: 6,
@@ -343,6 +335,9 @@ impl Bars {
     }
 
     fn check(&self) -> Result<(), String> {
+        if !presets::is_known(&self.preset) {
+            return Err(format!("preset: {} is not a preset", self.preset));
+        }
         for (name, number, range) in [
             ("height", self.height, BAR_HEIGHTS),
             ("margin", self.margin, MARGINS),
@@ -370,7 +365,7 @@ impl Bars {
         Ok(())
     }
 
-    fn colours(&mut self) -> [(&'static str, &mut String, bool); 14] {
+    pub(crate) fn colours(&mut self) -> [(&'static str, &mut String, bool); 14] {
         [
             ("text", &mut self.text, false),
             ("inactive-text", &mut self.inactive_text, false),
@@ -426,14 +421,10 @@ fn read(text: &str) -> Result<About, String> {
 }
 
 fn own_theme(at: usize) -> Result<Found, String> {
-    let (name, label, about, bars) = OWN_THEMES[at];
+    let (name, text) = OWN_THEMES[at];
     Ok(Found {
         name: name.to_owned(),
-        about: About {
-            name: Some(label.to_owned()),
-            about: about.to_owned(),
-            ..read(&format!("[bars]\n{bars}"))?
-        },
+        about: read(text)?,
         folder: None,
         sheet: None,
     })
@@ -614,34 +605,213 @@ impl Uses {
     }
 }
 
+fn texts_of(themes: &[Found], of: fn(&About) -> Option<&Texts>) -> Option<Texts> {
+    let all = themes.iter().filter_map(|theme| of(&theme.about));
+    all.cloned().reduce(|mut whole, own| {
+        whole.extend(own);
+        whole
+    })
+}
+
+fn mistakes(theme: &Found) -> Vec<String> {
+    let (name, about) = (&theme.name, &theme.about);
+    let tables = [("colours", &about.colours), ("light", &about.light)];
+    let colours = tables.iter().flat_map(|(table, all)| {
+        let own = all.iter().flatten();
+        own.filter_map(move |(own, text)| {
+            let is_known = palette::NAMES.iter().any(|(known, _)| known == own);
+            let is_right = palette::dye(text).is_some();
+            let place = format!("{name}: {table}.{own}");
+            if !is_known {
+                Some(format!("{place} is not the name of a colour"))
+            } else if is_right {
+                None
+            } else {
+                Some(format!("{place}: {text} is not a colour such as #00d9fb"))
+            }
+        })
+    });
+    let shell = about.shell.iter().filter_map(|(part, style)| {
+        let place = format!("{name}: shell.{part}");
+        if !PARTS_OF_THE_SHELL.contains(&part.as_str()) {
+            Some(format!("{place} is not known"))
+        } else if STYLES_OF_THE_SHELL.contains(&style.as_str()) {
+            None
+        } else {
+            let known = STYLES_OF_THE_SHELL.join(", ");
+            Some(format!("{place}: {style} is not one of {known}"))
+        }
+    });
+    colours.chain(shell).collect()
+}
+
+impl Colours {
+    fn of(themes: &[Found]) -> Self {
+        let palette = |texts: Texts| {
+            let mut own = Palette::default();
+            own.follow(|name| palette::dye(texts.get(name)?));
+            own
+        };
+        Self {
+            own: texts_of(themes, |about| about.colours.as_ref()).map(palette),
+            light: texts_of(themes, |about| about.light.as_ref()).map(palette),
+        }
+    }
+
+    fn chosen(&self, config: &Config) -> Palette {
+        let of_the_file = Palette::load(palette::file_of(&config.theme.colours).as_deref());
+        if config.theme.dynamic {
+            return of_the_file;
+        }
+        let is_light = of_the_file.named("background").is_some_and(is_light);
+        let light = self.light.as_ref().filter(|_| is_light);
+        light.or(self.own.as_ref()).cloned().unwrap_or_default()
+    }
+
+    fn told(&self, name: &str, config: &Config, themes: &[Found]) -> Value {
+        let written = |own: &Option<Palette>| own.as_ref().map(Palette::told);
+        let shell = texts_of(themes, |about| Some(&about.shell)).unwrap_or_default();
+        let style = |part: &str| {
+            let own = shell.get(part);
+            own.filter(|own| STYLES_OF_THE_SHELL.contains(&own.as_str()))
+        };
+        let shell = PARTS_OF_THE_SHELL.map(|part| (part.to_owned(), json!(style(part))));
+        json!({
+            "name": name,
+            "dynamic": config.theme.dynamic,
+            "colours": written(&self.own),
+            "light": written(&self.light),
+            "shell": Map::from_iter(shell),
+        })
+    }
+}
+
+impl Shapes {
+    fn check(&self) -> Result<(), String> {
+        for (name, number, range) in [
+            ("windows.border", self.border, BORDERS),
+            ("windows.rounding", self.rounding, ROUNDINGS),
+        ] {
+            number.map_or(Ok(()), |number| within(name, number, range))?;
+        }
+        let mut colours = [&self.active, &self.inactive].into_iter().flatten();
+        colours.try_for_each(|colour| check(colour))
+    }
+
+    fn shape(&self, own: &mut Windows, is_set: impl Fn(&str) -> bool) {
+        fn take<T: Clone>(own: &mut T, wanted: &Option<T>, is_set: bool) {
+            if let Some(wanted) = wanted.as_ref().filter(|_| !is_set) {
+                own.clone_from(wanted);
+            }
+        }
+        take(&mut own.border, &self.border, is_set("windows.border"));
+        take(
+            &mut own.rounding,
+            &self.rounding,
+            is_set("windows.rounding"),
+        );
+        take(&mut own.active, &self.active, is_set("windows.active"));
+        take(
+            &mut own.inactive,
+            &self.inactive,
+            is_set("windows.inactive"),
+        );
+    }
+}
+
+fn shaped<'a>(config: &'a Config, themes: &[Found]) -> Cow<'a, Config> {
+    let mut own = Cow::Borrowed(config);
+    for theme in themes {
+        let windows = &mut own.to_mut().windows;
+        let shapes = &theme.about.windows;
+        shapes.shape(windows, |id| config.set.contains(id));
+    }
+    own
+}
+
+pub fn windows_of(config: &Config) -> [Windows; 2] {
+    let themes = chain(&config.theme.name, &folders()).unwrap_or_default();
+    let plain = Config {
+        windows: Windows::default(),
+        set: BTreeSet::new(),
+        ..config.clone()
+    };
+    [config, &plain].map(|config| shaped(config, &themes).windows.clone())
+}
+
 impl Look {
     fn with(config: &Config, themes: &[Found]) -> Result<(Self, Option<String>), String> {
-        let layers = themes.iter().map(|theme| &theme.about.bars);
-        let bars = Bars::of(layers.chain([&config.bars]))?;
-        let palette = Palette::load(palette::file_of(&config.theme.colours).as_deref());
+        let config = &*shaped(config, themes);
+        for theme in themes {
+            theme.about.windows.check()?;
+        }
+        let of_themes = themes
+            .iter()
+            .flat_map(|theme| presets::layers(&theme.about.bars));
+        let of_themes: Vec<Sketch> = of_themes.collect();
+        let own = presets::layers(&config.bars);
+        let base = Bars::of(&of_themes)?;
+        let settings = Bars::of(of_themes.iter().chain(&own))?;
+        let colours = Colours::of(themes);
+        let palette = colours.chosen(config);
         let folders = themes.iter().filter_map(|theme| theme.folder.as_deref());
         let pictures: Pictures = folders.flat_map(pictures_in).collect();
-        let text = usual(config, &bars, &palette, &pictures);
-        let own = palette::file_of(&config.theme.style);
+        let style = palette::file_of(&config.theme.style);
         let sheets = themes.iter().filter_map(|theme| theme.sheet.clone());
         let sheets: Vec<PathBuf> = sheets
-            .chain(own.iter().filter(|file| file.is_file()).cloned())
+            .chain(style.iter().filter(|file| file.is_file()).cloned())
             .collect();
-        let ground = palette.named("background").unwrap_or_default();
-        let sheet = Sheet::new(&text, &sheets, is_light(ground), config.off);
+        let ground = is_light(palette.named("background").unwrap_or_default());
+        let is_styled = !sheets.is_empty() || !pictures.is_empty();
+        let bars = if is_styled {
+            let seen = |pictures: &Pictures, sheets: &[PathBuf]| {
+                let text = usual(config, &base, &palette, pictures);
+                Sheet::layered(&text, sheets, &[], ground, config.off)
+            };
+            let of_the_sheets = measured(&seen(&Pictures::new(), &[]), &seen(&pictures, &sheets));
+            Bars::of(of_themes.iter().chain([&of_the_sheets]).chain(&own))?
+        } else {
+            settings.clone()
+        };
+        let of_the_theme = themes
+            .iter()
+            .rev()
+            .map(|theme| presets::sheet_of(&theme.about.bars));
+        let of_the_theme = of_the_theme.into_iter().find(|text| !text.is_empty());
+        let mut text = usual(config, &settings, &palette, &pictures);
+        text.extend(of_the_theme);
+        let keys = |own: &Sketch| own.keys().cloned().collect::<BTreeSet<String>>();
+        let [preset, explicit] = &own;
+        let of_the_preset = presets::sheet_of(&config.bars);
+        let mut sections = Vec::new();
+        if !of_the_preset.is_empty() {
+            let mut own = String::new();
+            if is_styled {
+                own = section(config, &bars, &keys(preset));
+            }
+            sections.push(own + &of_the_preset);
+        }
+        if is_styled || !sections.is_empty() {
+            let own = section(config, &bars, &keys(explicit));
+            sections.extend(Some(own).filter(|own| !own.is_empty()));
+        }
+        let sheet = Sheet::layered(&text, &sheets, &sections, ground, config.off);
+        text.extend(sections);
         let palette = sheet.palette(&palette);
-        let problem = sheet.problem();
+        let problems = themes.iter().flat_map(mistakes).chain(sheet.problem());
+        let problem = problems.collect::<Vec<_>>().join("\n");
         let look = Self {
             bars: bars.dyed(&palette),
             palette: Arc::new(palette),
-            watched: sheet.files().iter().cloned().chain(own).collect(),
+            watched: sheet.files().iter().cloned().chain(style).collect(),
             ground: ground_of(&sheet),
             sheet: Rc::new(sheet),
             text: text.into(),
+            theme: Arc::new(colours.told(&config.theme.name, config, themes)),
             seen: 0,
             mark: 0,
         };
-        Ok((look, problem))
+        Ok((look, Some(problem).filter(|problem| !problem.is_empty())))
     }
 
     pub fn of(config: &Config) -> (Self, Option<String>) {
@@ -676,6 +846,7 @@ impl Look {
         let mut mark = DefaultHasher::new();
         (&look.text, look.seen, name, config.off).hash(&mut mark);
         look.palette.hash(&mut mark);
+        look.theme.to_string().hash(&mut mark);
         look.mark = mark.finish();
         (look, problem)
     }
@@ -726,13 +897,14 @@ impl Default for Look {
         let config = Config::default();
         let (bars, palette) = (Bars::default(), Palette::default());
         let text = usual(&config, &bars, &palette, &Pictures::new());
-        let sheet = Sheet::new(&text, &[], false, Off::default());
+        let sheet = Sheet::layered(&text, &[], &[], false, Off::default());
         Self {
             ground: ground_of(&sheet),
             sheet: Rc::new(sheet),
             bars: bars.dyed(&palette),
             palette: Arc::new(palette),
             text: text.into(),
+            theme: Arc::new(Colours::default().told(&config.theme.name, &config, &[])),
             watched: Vec::new(),
             seen: seen_in(&[]),
             mark: 0,
@@ -743,6 +915,7 @@ impl Default for Look {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dress::{Row, What};
 
     struct Folder(PathBuf);
 
@@ -762,6 +935,274 @@ mod tests {
             let themes = chain(name, std::slice::from_ref(&self.0))?;
             Bars::of(themes.iter().map(|theme| &theme.about.bars))
         }
+
+        fn look(&self, name: &str, config: &str) -> (Look, Option<String>) {
+            let config = Config::read(config).unwrap();
+            let themes = chain(name, std::slice::from_ref(&self.0)).unwrap();
+            Look::with(&config, &themes).unwrap()
+        }
+    }
+
+    const OCEAN: &str = "
+window { border: 5px solid #112233; }
+titlebar { height: 41px; background: #102030; buttons: close / icon; }
+window:focus titlebar { background: linear-gradient(90deg, #203040, #304050); }
+titlebar title { color: #aabbcc; }
+window:focus title { color: #ddeeff; }
+button { width: 17px; height: 17px; border-radius: 0; }
+button.close { background: #cc0000; }
+button.close:hover { background: #ee0000; }
+";
+
+    fn part(look: &Look, has_focus: bool, wanted: What) -> Arc<Style> {
+        let row = Row {
+            id: 1,
+            title: SAMPLE.into(),
+            app: SAMPLE.into(),
+            icon: String::new(),
+            is_shown: true,
+        };
+        let mut facts = Facts {
+            moods: vec![Mood::Stacked],
+            rows: vec![row],
+            has_bar: true,
+            has_buttons: true,
+            ..Facts::default()
+        };
+        facts.moods.extend(has_focus.then_some(Mood::Focus));
+        let plan = facts.plan(&look.sheet);
+        let fits = |what: What| match (what, wanted) {
+            (What::Button(one, _), What::Button(other, _)) => one == other,
+            _ => what == wanted,
+        };
+        plan.style_of(fits).unwrap().clone()
+    }
+
+    #[test]
+    fn a_stylesheet_is_read_back_into_the_settings() {
+        let folder = Folder::new("read", &[("ocean.css", OCEAN)]);
+        let (look, problem) = folder.look("ocean", "");
+        assert_eq!(problem, None);
+        let own = &look.bars;
+        assert_eq!((own.height, own.button_size), (41, 17));
+        assert_eq!((&*own.left, &*own.right), ("close", "icon"));
+        assert_eq!((&*own.active, &*own.active_end), ("#203040", "#304050"));
+        assert_eq!((&*own.inactive, own.opacity), ("#102030", 100));
+        assert_eq!((&*own.text, &*own.inactive_text), ("#ddeeff", "#aabbcc"));
+        assert_eq!(
+            (own.button_shape, own.button_plate),
+            (Shape::Square, When::Always)
+        );
+        assert_eq!((&*own.close, own.shine), ("#cc0000", 0));
+    }
+
+    #[test]
+    fn what_is_set_wins_over_the_stylesheet_of_the_theme() {
+        let folder = Folder::new("wins", &[("ocean.css", OCEAN)]);
+        let bar = |look: &Look, has_focus| part(look, has_focus, What::Bar);
+        let (plain, _) = folder.look("ocean", "");
+        let (look, problem) = folder.look(
+            "ocean",
+            "[bars]\nright = \"maximise, close\"\nbutton-size = 30\nbutton-shape = \"round\"\nclose = \"#00aa00\"\n",
+        );
+        assert_eq!(problem, None);
+        let (before, after) = (bar(&plain, true), bar(&look, true));
+        assert_eq!((after.left.len(), after.right.len()), (1, 2));
+        assert_eq!(after.height, before.height);
+        assert_eq!(after.layers, before.layers);
+        assert_eq!(bar(&look, false).ground, [0x10, 0x20, 0x30, 255]);
+        let close = part(&look, true, What::Button(Button::Close, 0));
+        assert_eq!(close.ground, [0, 0xaa, 0, 255]);
+        assert_eq!(close.width, Some(crate::css::Size::Px(30.0)));
+        assert_eq!(close.corners[0], crate::css::Size::Part(0.5));
+        let title = part(&look, true, What::Title(1));
+        assert_eq!(title.colour, [0xdd, 0xee, 0xff, 255]);
+        let window = |look: &Look| {
+            let facts = Facts::default();
+            facts.window_style(&look.sheet).border
+        };
+        assert_eq!(window(&look), window(&plain));
+    }
+
+    #[test]
+    fn a_preset_is_between_the_theme_and_the_settings() {
+        let folder = Folder::new("preset", &[("ocean.css", OCEAN)]);
+        let (neon, problem) = folder.look("ocean", "[bars]\npreset = \"neon\"\n");
+        assert_eq!(problem, None);
+        assert_eq!((neon.bars.line, neon.bars.height), (2, 41));
+        assert_eq!(neon.bars.left, "close");
+        let bar = part(&neon, true, What::Bar);
+        assert_eq!((bar.border[2].width, bar.glow.len()), (2.0, 1));
+        assert!(part(&neon, false, What::Bar).glow.is_empty());
+        let title = |look: &Look| part(look, true, What::Title(1)).text_shadow;
+        assert_eq!(title(&neon).unwrap().range, 10.0);
+        let (own, _) = folder.look(
+            "ocean",
+            "[bars]\npreset = \"neon\"\nline = 0\ntext-shadow = 50\n",
+        );
+        assert_eq!(part(&own, true, What::Bar).border[2].width, 0.0);
+        assert_ne!(title(&own).unwrap().range, 10.0);
+        let (plain, _) = folder.look("glass", "[bars]\npreset = \"neon\"\nline = 5\n");
+        let bar = part(&plain, true, What::Bar);
+        assert_eq!((bar.border[2].width, bar.glow.len()), (5.0, 1));
+        let error = Config::read("[bars]\npreset = \"pink\"\n").unwrap_err();
+        assert!(error.contains("pink is not a preset"), "{error}");
+    }
+
+    #[test]
+    fn an_own_theme_can_use_a_preset() {
+        let text = "[bars]\npreset = \"neon\"\nheight = 40\n";
+        let folder = Folder::new("theme-preset", &[("mine/theme.toml", text)]);
+        let (look, _) = folder.look("mine", "");
+        assert_eq!((look.bars.line, look.bars.height), (2, 40));
+        assert_eq!(part(&look, true, What::Bar).glow.len(), 1);
+        let (flat, _) = folder.look("mine", "[bars]\npreset = \"flat\"\n");
+        assert_eq!(flat.bars.line, 0);
+        assert!(part(&flat, true, What::Bar).glow.is_empty());
+    }
+
+    #[test]
+    fn a_theme_has_colours_of_its_own() {
+        let files = [
+            (
+                "mine/theme.toml",
+                "[colours]\naccent = \"#010203\"\ntext = \"#ffffff\"\n[light]\naccent = \"#040506\"\n[shell]\nbar = \"neon\"\n",
+            ),
+            (
+                "child/theme.toml",
+                "based-on = \"mine\"\n[colours]\ntext = \"#eeeeee\"\n[shell]\nnotifications = \"flat\"\n",
+            ),
+            (
+                "wrong/theme.toml",
+                "[colours]\naccent = \"pink\"\npink = \"#ff00ff\"\n[shell]\nbar = \"wood\"\ndock = \"flat\"\n",
+            ),
+            ("plain/theme.toml", ""),
+            (
+                "dark.toml",
+                "background = \"#000000\"\naccent = \"#0a0b0c\"\n",
+            ),
+            ("light.toml", "background = \"#ffffff\"\n"),
+        ];
+        let folder = Folder::new("colours", &files);
+        let look = |name: &str, dynamic: bool, wallpaper: &str| {
+            let file = folder.0.join(wallpaper);
+            let text = format!("[theme]\ndynamic = {dynamic}\ncolours = {file:?}\n");
+            folder.look(name, &text)
+        };
+        let accent = |look: &Look| look.palette.named("accent").unwrap();
+        assert_eq!(accent(&look("mine", true, "dark.toml").0), [10, 11, 12]);
+        assert_eq!(accent(&look("mine", false, "dark.toml").0), [1, 2, 3]);
+        assert_eq!(accent(&look("mine", false, "light.toml").0), [4, 5, 6]);
+        let usual = Palette::default();
+        assert_eq!(*look("plain", false, "dark.toml").0.palette, usual);
+        let (child, problem) = look("child", false, "dark.toml");
+        assert_eq!((accent(&child), problem), ([1, 2, 3], None));
+        assert_eq!(child.palette.named("text"), Some([238, 238, 238]));
+        assert_eq!(
+            child.palette.named("danger"),
+            usual.named("danger"),
+            "missing names have the fixed colours"
+        );
+        let told = &child.theme;
+        assert_eq!(
+            (&told["name"], &told["dynamic"]),
+            (&json!("glass"), &json!(false))
+        );
+        assert_eq!(
+            told["shell"],
+            json!({"bar": "neon", "notifications": "flat"})
+        );
+        assert_eq!(told["colours"].as_object().unwrap().len(), 12);
+        assert_eq!(told["light"]["accent"], "#040506");
+        let plain = look("plain", true, "dark.toml").0.theme;
+        assert_eq!(
+            (&plain["colours"], &plain["light"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert_eq!(plain["shell"], json!({"bar": null, "notifications": null}));
+        let (wrong, problem) = look("wrong", false, "dark.toml");
+        let problem = problem.unwrap();
+        for word in [
+            "colours.accent: pink",
+            "colours.pink",
+            "shell.bar: wood",
+            "shell.dock",
+        ] {
+            assert!(problem.contains(word), "{word}: {problem}");
+        }
+        assert_eq!(wrong.theme["shell"]["bar"], Value::Null);
+        assert_eq!(accent(&wrong), usual.named("accent").unwrap());
+    }
+
+    #[test]
+    fn a_theme_shapes_windows_until_the_settings_do() {
+        let text = "[windows]\nborder = 4\nrounding = 0\nactive = \"danger\"\n";
+        let folder = Folder::new("shapes", &[("mine/theme.toml", text)]);
+        let window = |config: &str| {
+            let (look, problem) = folder.look("mine", config);
+            assert_eq!(problem, None);
+            let facts = Facts {
+                moods: vec![Mood::Focus],
+                ..Facts::default()
+            };
+            let own = facts.window_style(&look.sheet);
+            (own.border[0].width, own.corners[0])
+        };
+        let px = crate::css::Size::Px;
+        assert_eq!(window(""), (4.0, px(0.0)));
+        assert_eq!(window("[windows]\nrounding = 8\n"), (4.0, px(12.0)));
+        let wrong = "[windows]\nborder = 900\n";
+        let folder = Folder::new("shapes-wrong", &[("mine/theme.toml", wrong)]);
+        let themes = chain("mine", std::slice::from_ref(&folder.0)).unwrap();
+        let error = Look::with(&Config::default(), &themes).err().unwrap();
+        assert!(error.contains("windows.border"), "{error}");
+    }
+
+    fn light_of([red, green, blue]: palette::Dye) -> f64 {
+        let part = |own: u8| {
+            let own = f64::from(own) / 255.0;
+            if own <= 0.03928 {
+                own / 12.92
+            } else {
+                ((own + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(red) + 0.7152 * part(green) + 0.0722 * part(blue)
+    }
+
+    #[test]
+    fn the_colours_of_the_own_themes_can_be_read() {
+        for (name, _) in OWN_THEMES {
+            let themes = chain(name, &[]).unwrap();
+            assert_eq!(mistakes(&themes[0]), Vec::<String>::new());
+            let about = &themes[0].about;
+            assert!(about.name.is_some() && !about.about.is_empty(), "{name}");
+            assert_eq!(about.shell.len(), 2, "{name}");
+            assert_eq!(about.colours.as_ref().unwrap().len(), 12, "{name}");
+            let all = Colours::of(&themes);
+            for palette in [all.own, all.light].into_iter().flatten() {
+                let of = |name: &str| light_of(palette.named(name).unwrap());
+                let contrast = |one: &str, other: &str| {
+                    let (one, other) = (of(one), of(other));
+                    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+                };
+                for ground in ["background", "surface", "surface-raised"] {
+                    for (text, least) in [
+                        ("text", 4.5),
+                        ("text-muted", 4.5),
+                        ("accent", 3.0),
+                        ("accent-second", 3.0),
+                        ("success", 3.0),
+                        ("warning", 3.0),
+                        ("danger", 3.0),
+                    ] {
+                        let own = contrast(text, ground);
+                        assert!(own >= least, "{name}: {text} on {ground} has {own:.2}");
+                    }
+                }
+                assert!(contrast("accent-text", "accent") >= 4.5, "{name}");
+            }
+        }
     }
 
     impl Drop for Folder {
@@ -772,7 +1213,7 @@ mod tests {
 
     #[test]
     fn the_own_themes_are_whole() {
-        for (name, ..) in OWN_THEMES {
+        for (name, _) in OWN_THEMES {
             let themes = chain(name, &[]).unwrap();
             let bars = Bars::of(themes.iter().map(|theme| &theme.about.bars)).unwrap();
             assert_eq!(bars == Bars::default(), name == "glass", "{name}");
@@ -794,7 +1235,7 @@ mod tests {
         let (_, own) = own.split_once("```toml\n[bars]\n").unwrap();
         let own = own.split_once("```").unwrap().0;
         let sketch = read(&format!("[bars]\n{own}")).unwrap().bars;
-        assert_eq!(sketch.len(), 41);
+        assert_eq!(sketch.len(), 42);
         assert!(Bars::of([&sketch]).unwrap() == Bars::default());
     }
 

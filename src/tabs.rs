@@ -254,7 +254,10 @@ impl State {
 
     pub(crate) fn mark_under(&self, at: Point<f64, Logical>) -> Option<(Window, Window)> {
         let monitor = self.monitor_at(at);
-        if self.is_locked() || self.fullscreen_in(monitor.space).is_some() {
+        if self.is_locked()
+            || self.fullscreen_in(monitor.space).is_some()
+            || self.is_below_a_menu(at)
+        {
             return None;
         }
         let has_marks = |pane: &&Pane| self.tabs_of(pane).len() > 1 && self.is_visible(pane);

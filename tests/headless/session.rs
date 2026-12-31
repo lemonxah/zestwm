@@ -162,6 +162,13 @@ impl Session {
         words.nth(1).unwrap().parse().unwrap()
     }
 
+    pub fn time(&self) -> u64 {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", self.program.id())).unwrap();
+        let (_, rest) = stat.rsplit_once(')').unwrap();
+        let spent = rest.split_whitespace().skip(11).take(2);
+        spent.map(|ticks| ticks.parse::<u64>().unwrap()).sum()
+    }
+
     pub fn settled(&self, name: &str) -> u64 {
         let mut last = (self.status(name), Instant::now());
         until("steady memory", || {

@@ -1,4 +1,5 @@
 use crate::config::colour;
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use toml_edit::DocumentMut;
 
@@ -129,6 +130,12 @@ impl Palette {
 
     pub fn dyed(&self, text: &str) -> String {
         self.dye(text).map_or_else(|| text.to_owned(), written)
+    }
+
+    pub fn told(&self) -> Map<String, Value> {
+        let own = NAMES.iter().zip(self.0);
+        own.map(|((name, _), dye)| ((*name).to_owned(), written(dye).into()))
+            .collect()
     }
 
     pub fn follow(&mut self, wanted: impl Fn(&str) -> Option<Dye>) {

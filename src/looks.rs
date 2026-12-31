@@ -1,5 +1,6 @@
 use crate::config::Animations;
 use crate::css::{Animation, MOST_SHADOWS, Mood, Shift, Style, Timing, Tree};
+use crate::dodge::Dodge;
 use crate::dress::{Dress, Facts, Plan, panel_in};
 use crate::monitors::{Monitor, Name};
 use crate::motion::{Curve, Easing, Mix, Moving};
@@ -38,6 +39,7 @@ pub(crate) struct Ids {
     pub border: Id,
     pub shadows: Vec<Id>,
     pub bar: Id,
+    pub dim: Id,
 }
 
 pub(crate) struct Look {
@@ -47,6 +49,7 @@ pub(crate) struct Look {
     pub dress: Dress,
     pub ids: Ids,
     pub wobble: Option<Wobble>,
+    pub dodge: Option<Dodge>,
     playing: Option<Playing>,
     speed: f64,
     facts: Option<Facts>,
@@ -140,6 +143,10 @@ impl Pace {
         moving.go(to, now, self.length(timing.length), timing.easing);
     }
 
+    pub(crate) fn steady(self, now: Duration, usual: Duration) -> Moving<f64> {
+        Moving::between(0.0, 1.0, now, self.length(usual), Easing::LINEAR)
+    }
+
     fn play(self, animation: &Animation, now: Duration) -> Option<Playing> {
         let length = self.length(animation.timing.length);
         (!length.is_zero()).then(|| Playing {
@@ -204,6 +211,7 @@ impl Ids {
             border: Id::new(),
             shadows: (0..2 * MOST_SHADOWS).map(|_| Id::new()).collect(),
             bar: Id::new(),
+            dim: Id::new(),
         }
     }
 }
@@ -217,6 +225,7 @@ impl Look {
             dress: Dress::default(),
             ids: Ids::new(),
             wobble: None,
+            dodge: None,
             playing: None,
             speed: 0.0,
             facts: None,
@@ -282,6 +291,11 @@ impl Look {
         self.speed > 0.0 && self.style.end().is_endless()
     }
 
+    pub fn dodged(&self, now: Duration) -> Point<f64, Logical> {
+        let own = self.dodge.as_ref();
+        own.map_or(Point::default(), |own| own.at(now))
+    }
+
     fn moves(&self, now: Duration) -> bool {
         self.place.is_moving(now) || self.frame.is_moving(now)
     }
@@ -297,6 +311,10 @@ impl Look {
             || self.style.is_moving(now)
             || self.dress.is_moving(now)
             || self.wobble.as_ref().is_some_and(|wobble| !wobble.is_flat())
+            || self
+                .dodge
+                .as_ref()
+                .is_some_and(|dodge| dodge.is_moving(now))
     }
 }
 
@@ -503,6 +521,7 @@ impl State {
         if let Some(wobble) = &pane.look.wobble {
             area = wobble.reach(area);
         }
+        area.loc += pane.look.dodged(self.moment).to_i32_round();
         area
     }
 
@@ -518,6 +537,7 @@ impl State {
                         || self.drawn_area(pane).overlaps(monitor.area))
             })
             || monitor.zoom.is_moving(now)
+            || self.particles.is_moving_on(&monitor.name, now)
             || self.ghosts.iter().any(|ghost| ghost.on == monitor.name)
             || self.panel_looks.iter().any(|look| {
                 let mut opening = look.opening.iter();
@@ -533,11 +553,13 @@ impl State {
         self.ghosts.retain(|ghost| ghost.closing.is_moving(now));
         for pane in &mut self.panes {
             pane.look.is_landing &= pane.look.place.is_moving(now);
+            pane.look.dodge.take_if(|dodge| !dodge.is_moving(now));
         }
         for monitor in &mut self.monitors {
             monitor.switch.take_if(|switch| !switch.part.is_moving(now));
         }
         self.step_wobbles();
+        self.step_particles();
     }
 
     fn animation_with(&self, facts: &Facts, mood: Mood) -> Option<Animation> {

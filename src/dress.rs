@@ -299,6 +299,16 @@ impl Facts {
 }
 
 impl Plan {
+    #[cfg(test)]
+    pub fn all(&self) -> impl Iterator<Item = (What, &Arc<Style>)> {
+        self.parts.iter().map(|(what, _, style)| (*what, style))
+    }
+
+    pub fn style_of(&self, what: impl Fn(What) -> bool) -> Option<&Arc<Style>> {
+        let mut parts = self.parts.iter();
+        parts.find(|(own, ..)| what(*own)).map(|(.., style)| style)
+    }
+
     pub fn thickness(&self) -> i32 {
         rounded(self.window.border[0].width)
     }

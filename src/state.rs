@@ -20,6 +20,7 @@ use crate::nested::Nested;
 use crate::pads::Pads;
 use crate::pager::Pagers;
 use crate::palette::Palette;
+use crate::particles::Particles;
 use crate::pens::Pens;
 use crate::picker::Picker;
 use crate::places::{Arrangement, Returning};
@@ -259,6 +260,7 @@ pub struct State {
     pub(crate) moment: Duration,
     pub(crate) jumps: bool,
     pub(crate) ghosts: Vec<Ghost>,
+    pub(crate) particles: Particles,
     pub(crate) panel_looks: Vec<PanelLook>,
     pub(crate) colours: Colours,
     pub(crate) gamma: Gamma,
@@ -447,6 +449,7 @@ impl State {
             moment: Duration::ZERO,
             jumps: false,
             ghosts: Vec::new(),
+            particles: Particles::new(),
             panel_looks: Vec::new(),
             colours: Colours::default(),
             gamma: Gamma::default(),

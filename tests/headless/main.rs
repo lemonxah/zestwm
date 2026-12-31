@@ -2,6 +2,8 @@ mod capture;
 mod drawing;
 mod dressing;
 mod drops;
+mod effects;
+mod menus;
 mod modes;
 mod names;
 mod pointers;

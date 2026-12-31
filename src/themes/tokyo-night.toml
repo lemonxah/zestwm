@@ -1,0 +1,60 @@
+name = "Tokyo Night"
+about = "Blue and violet on a dark ground, with a bright line and title."
+
+[windows]
+border = 2
+rounding = 10
+active = "accent"
+inactive = "border"
+
+[bars]
+height = 30
+active = "background"
+active-end = "accent 20% background"
+inactive = "background"
+inactive-end = "background"
+gradient = "down"
+opacity = 94
+inactive-opacity = 88
+blur = true
+shine = 0
+text = "accent"
+text-shadow = 0
+line = 2
+line-colour = "accent"
+button-shape = "rounded"
+button-size = 20
+button = "accent"
+button-opacity = 30
+
+[colours]
+background = "#1a1b26"
+surface = "#1f2130"
+surface-raised = "#292e42"
+text = "#c0caf5"
+text-muted = "#a9b1d6"
+accent = "#7aa2f7"
+accent-second = "#bb9af7"
+accent-text = "#15161e"
+border = "#414868"
+success = "#9ece6a"
+warning = "#e0af68"
+danger = "#f98ba0"
+
+[light]
+background = "#e1e2e7"
+surface = "#d5d8e2"
+surface-raised = "#c9cddb"
+text = "#2a3a78"
+text-muted = "#46507f"
+accent = "#2356b8"
+accent-second = "#7337c4"
+accent-text = "#ffffff"
+border = "#a8aecb"
+success = "#3d5a20"
+warning = "#6b4d1c"
+danger = "#a8253c"
+
+[shell]
+bar = "neon"
+notifications = "neon"

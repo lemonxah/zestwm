@@ -1,0 +1,59 @@
+name = "Atom One"
+about = "Neutral colours, with buttons as high as the bar."
+
+[windows]
+border = 1
+rounding = 8
+active = "accent 60% surface"
+inactive = "border"
+
+[bars]
+height = 34
+active = "surface"
+active-end = "surface"
+inactive = "background"
+inactive-end = "background"
+gradient = "none"
+opacity = 100
+inactive-opacity = 100
+blur = false
+shine = 0
+text-shadow = 0
+line = 1
+line-colour = "border"
+button-shape = "full"
+button-size = 42
+button-space = 0
+margin = 0
+
+[colours]
+background = "#21252b"
+surface = "#282c34"
+surface-raised = "#333842"
+text = "#d7dae0"
+text-muted = "#abb2bf"
+accent = "#61afef"
+accent-second = "#c991e1"
+accent-text = "#13202c"
+border = "#454b57"
+success = "#98c379"
+warning = "#e5c07b"
+danger = "#ef8d95"
+
+[light]
+background = "#fafafa"
+surface = "#f0f0f0"
+surface-raised = "#e5e5e6"
+text = "#383a42"
+text-muted = "#5a5c66"
+accent = "#3566d6"
+accent-second = "#a626a4"
+accent-text = "#ffffff"
+border = "#c8c8cb"
+success = "#33743a"
+warning = "#8a5a00"
+danger = "#bf3a2d"
+
+[shell]
+bar = "flat"
+notifications = "flat"

@@ -38,6 +38,7 @@ pub(crate) struct Effects {
     shadow: GlesPixelProgram,
     finish: GlesTexProgram,
     wobble: GlesTexProgram,
+    pub speck: GlesPixelProgram,
     passes: Option<Passes>,
 }
 
@@ -151,7 +152,7 @@ pub(crate) struct Cloth {
     pub haze: Option<Haze>,
 }
 
-fn uniform(name: &'static str, value: UniformValue) -> Uniform<'static> {
+pub(crate) fn uniform(name: &'static str, value: UniformValue) -> Uniform<'static> {
     Uniform::new(name, value)
 }
 
@@ -246,6 +247,13 @@ impl Effects {
             ("behind_from", UniformType::_1f),
             ("presence", UniformType::_1f),
         ]);
+        let speck = named(&[
+            ("colour", UniformType::_4f),
+            ("centre", UniformType::_2f),
+            ("axis", UniformType::_2f),
+            ("radius", UniformType::_2f),
+            ("make", UniformType::_3f),
+        ]);
         let whole = |source: &str| format!("{TEXTURE_START}{source}");
         let is_new = |renderer: &GlesRenderer| {
             let known = renderer.capabilities();
@@ -281,6 +289,8 @@ impl Effects {
                 whole(include_str!("shaders/wobble.frag")),
                 &wobble,
             )?,
+            speck: renderer
+                .compile_custom_pixel_shader(include_str!("shaders/speck.frag"), &speck)?,
             passes,
         })
     }

@@ -12,12 +12,14 @@ use std::time::Duration;
 const SIDE: usize = 4;
 const POINTS: usize = SIDE * SIDE;
 const EVENLY: f64 = 0.0625;
-const BETWEEN: f64 = 1100.0;
+const BETWEEN: f64 = 1400.0;
+const HOME: f64 = 600.0;
 const FRICTION: f64 = 17.0;
+const DAMPING: f64 = 16.0;
 const STEP: f64 = 0.002;
 const LONGEST: f64 = 0.05;
 const SMOOTHED: f64 = 0.01;
-const STEEPEST: f64 = 0.45;
+const STEEPEST: f64 = 0.2;
 const STILL: f64 = 0.4;
 const SLOW: f64 = 8.0;
 
@@ -185,7 +187,9 @@ impl Wobble {
             for side in 0..2 {
                 let own = pulls[at][side];
                 let others: f64 = neighbours(at).map(|other| pulls[other][side] - own).sum();
-                let force = BETWEEN * others - FRICTION * speed[side];
+                let within = speed[side] - self.own_speed[side];
+                let force =
+                    BETWEEN * others - HOME * own - FRICTION * speed[side] - DAMPING * within;
                 speed[side] += force * time;
             }
         }
@@ -281,33 +285,60 @@ mod tests {
         assert!((-300.0..-10.0).contains(&below), "{below}");
     }
 
-    #[test]
-    fn a_window_that_was_let_go_swings_around_the_grip_and_comes_to_rest() {
+    fn swing(across: f64, down: f64) -> (f64, f64, u32) {
         let mut wobble = Wobble::new(place(0.0), Duration::ZERO);
         let (mut now, mut x) = (Duration::ZERO, 0.0);
+        let grip = |x: f64| Point::from((x + across * 900.0, 100.0 + down * 600.0));
+        let corner = |wobble: &Wobble, x: f64| {
+            let ends = [(0.0, 0.0), (900.0, 0.0), (0.0, 600.0), (900.0, 600.0)];
+            let all = ends.map(|(wide, high)| shown(wobble, (x + wide, 100.0 + high).into())[0]);
+            (
+                all.into_iter().fold(0.0, f64::min),
+                all.into_iter().fold(0.0, f64::max),
+            )
+        };
+        let (mut lag, mut back, mut frames) = (0.0_f64, 0.0_f64, 0);
         for _ in 0..30 {
             now += FRAME;
-            x += 12.0;
-            wobble.step(place(x), now, Some((x + 450.0, 110.0).into()));
+            x += 6.4;
+            wobble.step(place(x), now, Some(grip(x)));
+            lag = lag.max(-corner(&wobble, x).0);
         }
-        let mut signs = 0;
-        let mut last = wobble.pulls[POINTS - 1][0];
-        let (mut frames, mut furthest_back) = (0, 0.0_f64);
         while !wobble.is_flat() {
             now += FRAME;
             wobble.step(place(x), now, None);
-            assert!(length(shown(&wobble, (x + 450.0, 110.0).into())) < 1e-6);
-            let own = wobble.pulls[POINTS - 1][0];
-            signs += u32::from(own * last < 0.0);
-            last = own;
+            assert!(length(shown(&wobble, grip(x))) < 1e-6);
+            back = back.max(corner(&wobble, x).1);
             frames += 1;
-            furthest_back = furthest_back.max(own);
             assert!(frames < 100, "{}", furthest(&wobble));
         }
-        assert!(signs >= 2, "{signs}");
-        assert!(frames > 40, "{frames}");
-        assert!((5.0..60.0).contains(&furthest_back), "{furthest_back}");
         assert!(furthest(&wobble) < 1e-9);
+        (lag, back, frames)
+    }
+
+    #[test]
+    fn a_window_that_was_let_go_swings_around_the_grip_and_comes_to_rest() {
+        let (lag, back, frames) = swing(0.5, 0.02);
+        assert!((40.0..75.0).contains(&lag), "{lag}");
+        assert!((5.0..20.0).contains(&back), "{back}");
+        assert!((20..50).contains(&frames), "{frames}");
+    }
+
+    #[test]
+    fn a_window_held_near_an_end_wobbles_like_one_held_in_the_middle() {
+        let (usual, _, still) = swing(0.5, 0.02);
+        for (across, down) in [
+            (0.0, 0.02),
+            (0.1, 0.02),
+            (0.9, 0.02),
+            (1.0, 0.02),
+            (1.0, 1.0),
+        ] {
+            let (lag, back, frames) = swing(across, down);
+            assert!(lag < 1.2 * usual, "{across} {down}: {lag} {usual}");
+            assert!(back < 20.0, "{across} {down}: {back}");
+            assert!(frames < still + 15, "{across} {down}: {frames} {still}");
+        }
     }
 
     #[test]

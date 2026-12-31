@@ -5,9 +5,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use smithay::utils::{Logical, Size};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use zestshell_settings_protocol::{Choice, Field, Group, Kind, Monitor, Page};
+use zestshell_settings_protocol::{
+    Changes, Choice, Field, Group, Kind, Live, Monitor, Page, split,
+};
 
 pub(crate) const KEEP: &str = "displays.keep";
 pub(crate) const UNDO: &str = "displays.undo";
@@ -15,6 +17,10 @@ const ID: &str = "displays.";
 const MAIN: &str = "displays.main";
 const ARRANGEMENT: &str = "displays.arrangement";
 const WORKSPACES: &str = ".workspaces";
+const COUNT: &str = "displays.workspaces";
+const ORDER: &str = "displays.order";
+const SPLIT: &str = "displays.split";
+pub const MOST_WORKSPACES: u32 = 20;
 const SAFE: [&str; 4] = [WORKSPACES, ".tearing", ".sdr-brightness", ".sdr-saturation"];
 pub const BRIGHTNESS: (i32, i32) = (80, 600);
 pub const SATURATION: (i32, i32) = (50, 200);
@@ -85,6 +91,8 @@ pub struct Display {
 pub struct Displays {
     pub main: Option<String>,
     pub arrangement: Rows,
+    pub workspaces: u32,
+    pub order: Vec<String>,
     #[serde(flatten)]
     pub screens: BTreeMap<String, Display>,
 }
@@ -324,11 +332,17 @@ impl Screen {
 impl Displays {
     pub fn check(&self) -> Result<(), String> {
         let names = self.main.iter().chain(self.screens.keys());
+        let names = names.chain(&self.order);
         for name in names.chain(self.arrangement.iter().flatten()) {
             let fits = |letter: char| letter.is_ascii_alphanumeric() || letter == '-';
             if name.is_empty() || !name.chars().all(fits) {
                 return Err(format!("{name} is not the name of a screen such as DP-1"));
             }
+        }
+        if self.workspaces > MOST_WORKSPACES {
+            return Err(format!(
+                "displays.workspaces has to be between 0 and {MOST_WORKSPACES}"
+            ));
         }
         for (name, display) in &self.screens {
             let scale = display.scale;
@@ -374,7 +388,7 @@ impl Displays {
                         saturation: own.sdr_saturation,
                     }),
                     profile: own.profile.clone(),
-                    workspaces: own.workspaces.clone(),
+                    workspaces: Vec::new(),
                     area: mode
                         .map(|at| Area::from_size(size(&screen.modes[at], own.scale, own.rotation)))
                         .unwrap_or_default(),
@@ -405,6 +419,11 @@ impl Displays {
             .collect();
         for (at, area) in rows.iter().flatten().zip(in_rows(&sizes)) {
             placed[*at].area = area;
+        }
+        let names = rows.iter().flatten().map(|at| placed[*at].name.clone());
+        let mut shares = self.shares(&names.collect::<Vec<_>>());
+        for screen in &mut placed {
+            screen.workspaces = shares.remove(&screen.name).unwrap_or_default();
         }
         for screen in placed.iter_mut().filter(|screen| !screen.is_on) {
             screen.area = Area::default();
@@ -444,7 +463,7 @@ impl Displays {
                 .note("They are undone after 20 seconds if they are not kept."),
         ];
         if screens.len() > 1 {
-            groups.push(self.all(screens, &placed));
+            groups.push(self.all(screens));
         }
         groups.extend(
             screens
@@ -455,12 +474,78 @@ impl Displays {
         Some(Page::new("Displays", groups))
     }
 
-    fn all(&self, screens: &[Screen], placed: &[Placed]) -> Group {
+    fn sharing(&self, present: &[String]) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        let order = if self.order.is_empty() {
+            present
+        } else {
+            &self.order
+        };
+        for name in order {
+            let is_on = self.screens.get(name).is_none_or(|own| own.on);
+            if is_on && !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
+    fn shares(&self, present: &[String]) -> BTreeMap<String, Vec<u32>> {
+        let mut shares: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        if self.workspaces > 0 {
+            let names = self.sharing(present);
+            let parts = split(self.workspaces, names.len()).into_iter();
+            shares.extend(names.into_iter().zip(parts.map(Iterator::collect)));
+        }
+        for (name, own) in &self.screens {
+            for part in shares.values_mut() {
+                part.retain(|number| !own.workspaces.contains(number));
+            }
+            let share = shares.entry(name.clone()).or_default();
+            share.extend(&own.workspaces);
+            if self.workspaces > 0 {
+                share.sort_unstable();
+            }
+        }
+        shares
+    }
+
+    fn even(&self, present: &[String]) -> (u32, Vec<String>) {
+        if self.workspaces > 0 {
+            return (self.workspaces, self.sharing(present));
+        }
+        let own = self.screens.iter();
+        let own = own.filter(|(_, own)| own.on && !own.workspaces.is_empty());
+        let mut own: Vec<(Vec<u32>, &String)> = own
+            .map(|(name, own)| {
+                let mut numbers = own.workspaces.clone();
+                numbers.sort_unstable();
+                (numbers, name)
+            })
+            .collect();
+        own.sort_unstable();
+        let count: usize = own.iter().map(|(numbers, _)| numbers.len()).sum();
+        let count = u32::try_from(count).unwrap_or_default();
+        let parts = split(count, own.len()).into_iter();
+        let is_even = own
+            .iter()
+            .zip(parts)
+            .all(|((numbers, _), part)| numbers.iter().copied().eq(part));
+        if count > 0 && count <= MOST_WORKSPACES && is_even {
+            (
+                count,
+                own.into_iter().map(|(_, name)| name.clone()).collect(),
+            )
+        } else {
+            (0, self.sharing(present))
+        }
+    }
+
+    fn present(&self, screens: &[Screen]) -> (Vec<Monitor>, Rows) {
+        let placed = self.resolve(screens);
         let on = || {
-            screens
-                .iter()
-                .zip(placed)
-                .filter(|(_, placed)| placed.is_on)
+            let all = screens.iter().zip(&placed);
+            all.filter(|(_, placed)| placed.is_on)
         };
         let monitors = on().map(|(screen, placed)| Monitor {
             name: screen.name.clone(),
@@ -470,7 +555,95 @@ impl Displays {
             ..Monitor::default()
         });
         let names: Vec<&str> = on().map(|(screen, _)| screen.name.as_str()).collect();
-        let rows = arranged(&self.arrangement, &names);
+        (monitors.collect(), arranged(&self.arrangement, &names))
+    }
+
+    pub(crate) fn split(&self, screens: &[Screen]) -> Option<Group> {
+        if screens.is_empty() {
+            return None;
+        }
+        let (monitors, rows) = self.present(screens);
+        let present: Vec<String> = rows.iter().flatten().cloned().collect();
+        let (count, order) = self.even(&present);
+        let most = f64::from(MOST_WORKSPACES);
+        let number = Field::number(COUNT, "Workspaces", count.into(), 0.0, (0.0, most, 1.0));
+        if monitors.len() < 2 && order.len() < 2 {
+            let number = number.help("With 0, there are as many as you open.");
+            return Some(Group::new("Number of workspaces", vec![number]));
+        }
+        let number = number.help(
+            "Shared evenly, and the first displays get the rest. With 0, the page Displays has the numbers of each.",
+        );
+        let names = screens.iter().map(|screen| screen.name.clone());
+        let mut names: Vec<String> = names.collect();
+        for name in &order {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        let options = names.iter().map(|name| {
+            let screen = screens.iter().find(|screen| screen.name == *name);
+            let title = screen.map_or_else(|| format!("{name}, not connected"), Screen::title);
+            Choice::new(name, title)
+        });
+        let list = Field::list(ORDER, "Displays", &order, &present, options.collect(), "Add a display")
+            .help("The first one gets the first numbers. One that is not in the list shows the next free workspace.");
+        let mut scene = Field::monitors(SPLIT, "Preview", &rows, monitors);
+        if let Kind::Monitors { live, fixed, .. } = &mut scene.kind {
+            let roles = [("count", COUNT), ("order", ORDER)];
+            let roles = roles.map(|(role, id)| (role.to_owned(), id.to_owned()));
+            *fixed = true;
+            let shares = serde_json::to_value(self.shares(&present)).unwrap_or_default();
+            *live = Some(Box::new(Live {
+                values: [("own".to_owned(), shares)].into(),
+                fields: roles.into(),
+                tip: Some("The workspaces of each display.".into()),
+                ..Live::default()
+            }));
+        }
+        let group = Group::new("Workspaces of the displays", vec![scene, number, list]);
+        Some(group)
+    }
+
+    pub(crate) fn is_split(id: &str) -> bool {
+        [COUNT, ORDER].contains(&id)
+    }
+
+    pub(crate) fn resplit(&self, screens: &[Screen], wanted: &Changes) -> Vec<Change> {
+        if !wanted.keys().any(|id| Self::is_split(id)) {
+            return Vec::new();
+        }
+        let (_, rows) = self.present(screens);
+        let present: Vec<String> = rows.into_iter().flatten().collect();
+        let (count, order) = self.even(&present);
+        let count = match wanted.get(COUNT) {
+            Some(own) => own.as_f64().unwrap_or_default().round() as u32,
+            None => count,
+        };
+        let order = match wanted.get(ORDER) {
+            Some(own) => serde_json::from_value(own.clone()).unwrap_or_default(),
+            None => order,
+        };
+        let shares = self.shares(&present);
+        let lists = self.screens.keys().chain(shares.keys());
+        let lists: BTreeSet<&String> = lists.collect();
+        let lists = lists.into_iter().map(|name| {
+            let own = shares.get(name).filter(|own| count == 0 && !own.is_empty());
+            let own = own.map(|own| {
+                let numbers = own.iter().map(|number| i64::from(*number));
+                numbers.collect::<toml_edit::Array>().into()
+            });
+            (format!("{ID}{name}{WORKSPACES}"), own)
+        });
+        let names: toml_edit::Array = order.iter().map(String::as_str).collect();
+        let order = (order != present && !order.is_empty()).then(|| names.into());
+        let count = (count > 0).then(|| i64::from(count).into());
+        let own = [(COUNT.to_owned(), count), (ORDER.to_owned(), order)];
+        lists.chain(own).collect()
+    }
+
+    fn all(&self, screens: &[Screen]) -> Group {
+        let (monitors, rows) = self.present(screens);
         let mut options: Vec<Choice> = screens
             .iter()
             .map(|screen| Choice::new(&screen.name, screen.title()))
@@ -481,7 +654,7 @@ impl Displays {
             options.push(Choice::new(main, format!("{main}, not connected")));
         }
         let fields = vec![
-            Field::monitors(ARRANGEMENT, "Arrangement", &rows, monitors.collect())
+            Field::monitors(ARRANGEMENT, "Arrangement", &rows, monitors)
                 .help("Where the monitors stand on your desk."),
             unset(
                 MAIN,
@@ -571,11 +744,21 @@ impl Displays {
             Field::text(&id("profile"), "Colour profile", &own.profile, "")
                 .help("Path of an ICC file. It is not used while HDR is on."),
         );
-        let numbers: Vec<String> = own.workspaces.iter().map(ToString::to_string).collect();
-        fields.push(
-            Field::text(&id("workspaces"), "Workspaces", &numbers.join(", "), "")
-                .help("Such as 1, 2, 3. Empty takes the next free one."),
-        );
+        let is_split = self.workspaces > 0;
+        let numbers = if is_split {
+            &placed.workspaces
+        } else {
+            &own.workspaces
+        };
+        let numbers: Vec<String> = numbers.iter().map(ToString::to_string).collect();
+        let (id, numbers) = (id("workspaces"), numbers.join(", "));
+        fields.push(if is_split {
+            Field::fact(&id, "Workspaces", &numbers)
+                .help("They are shared out on the page Workspaces.")
+        } else {
+            Field::text(&id, "Workspaces", &numbers, "")
+                .help("Such as 1, 2, 3. Empty takes the next free one.")
+        });
         Group::new(&screen.title(), fields)
     }
 
@@ -679,7 +862,7 @@ impl Shared {
 
 pub(crate) fn is_risky(id: &str) -> bool {
     id.starts_with(ID)
-        && ![MAIN, ARRANGEMENT].contains(&id)
+        && ![MAIN, ARRANGEMENT, COUNT, ORDER].contains(&id)
         && !SAFE.iter().any(|name| id.ends_with(name))
 }
 
@@ -859,6 +1042,77 @@ mod tests {
 
     fn wanted(text: &str) -> Displays {
         config::Config::read(text).unwrap().displays
+    }
+
+    fn spaces(text: &str) -> Vec<Vec<u32>> {
+        let placed = wanted(text).resolve(&three()).into_iter();
+        placed.map(|screen| screen.workspaces).collect()
+    }
+
+    #[test]
+    fn workspaces_are_shared_out_in_order() {
+        let nine = "[displays]\nworkspaces = 9\norder = [\"DP-3\", \"DP-2\", \"DP-1\"]\n";
+        assert_eq!(spaces(nine), [[7, 8, 9], [4, 5, 6], [1, 2, 3]]);
+        let ten = "[displays]\nworkspaces = 10\norder = [\"DP-2\", \"DP-3\", \"DP-1\"]\n";
+        assert_eq!(
+            spaces(ten),
+            [vec![8, 9, 10], vec![1, 2, 3, 4], vec![5, 6, 7]]
+        );
+        let placed = "[displays]\nworkspaces = 3\narrangement = [[\"DP-2\", \"DP-3\", \"DP-1\"]]\n";
+        assert_eq!(spaces(placed), [[3], [1], [2]]);
+        let away = "[displays]\nworkspaces = 4\norder = [\"HDMI-A-1\", \"DP-3\"]\n";
+        assert_eq!(spaces(away), [vec![], vec![], vec![3, 4]]);
+        let off = "[displays]\nworkspaces = 4\n[displays.DP-1]\non = false\n";
+        assert_eq!(spaces(off), [vec![], vec![1, 2], vec![3, 4]]);
+        let single = format!("{nine}[displays.DP-1]\nworkspaces = [5]\n");
+        assert_eq!(
+            spaces(&single),
+            [vec![5, 7, 8, 9], vec![4, 6], vec![1, 2, 3]]
+        );
+        let lists = "[displays.DP-1]\nworkspaces = [4, 2]\n";
+        assert_eq!(spaces(lists), [vec![4, 2], vec![], vec![]]);
+        assert!(config::Config::read("[displays]\nworkspaces = 21\n").is_err());
+        assert!(config::Config::read("[displays]\norder = [\"a b\"]\n").is_err());
+    }
+
+    #[test]
+    fn the_split_replaces_the_lists_of_the_displays() {
+        let text = "[displays.DP-2]\nworkspaces = [4, 5, 6]\ntearing = true\n[displays.DP-3]\nworkspaces = [1, 2, 3]\n[displays.DP-1]\nworkspaces = [7, 8, 9]\n";
+        let screens = three();
+        let group = wanted(text).split(&screens).unwrap();
+        let [_, count, order] = &group.fields[..] else {
+            panic!("not three fields");
+        };
+        assert_eq!(count.value, 9.0);
+        assert_eq!(order.value, serde_json::json!(["DP-3", "DP-2", "DP-1"]));
+        let after = |text: &str, changes: Value| {
+            let changes = serde_json::from_value(changes).unwrap();
+            let changes = wanted(text).resplit(&screens, &changes);
+            config::changed(text, &changes).unwrap()
+        };
+        let ten = after(text, serde_json::json!({COUNT: 10}));
+        assert_eq!(
+            spaces(&ten),
+            [vec![8, 9, 10], vec![5, 6, 7], vec![1, 2, 3, 4]]
+        );
+        let own = &wanted(&ten).screens["DP-2"];
+        assert!(own.tearing && own.workspaces.is_empty());
+        let other = after(&ten, serde_json::json!({ORDER: ["DP-2", "DP-3", "DP-1"]}));
+        assert_eq!(
+            spaces(&other),
+            [vec![8, 9, 10], vec![1, 2, 3, 4], vec![5, 6, 7]]
+        );
+        let none = after(&other, serde_json::json!({COUNT: null}));
+        assert_eq!(wanted(&none).workspaces, 0);
+        assert_eq!(spaces(&none), spaces(&other));
+        let early = after("", serde_json::json!({ORDER: ["DP-2", "DP-3"]}));
+        assert_eq!(wanted(&early).order, ["DP-2", "DP-3"]);
+        let group = wanted(&early).split(&screens).unwrap();
+        assert_eq!(group.fields[2].value, serde_json::json!(["DP-2", "DP-3"]));
+        let four = after(&early, serde_json::json!({COUNT: 4}));
+        assert_eq!(spaces(&four), [vec![], vec![1, 2], vec![3, 4]]);
+        let odd = wanted("[displays.DP-1]\nworkspaces = [2, 5]\n");
+        assert_eq!(odd.split(&screens).unwrap().fields[1].value, 0.0);
     }
 
     fn places(placed: &[Placed]) -> Vec<(i32, i32, i32, i32)> {

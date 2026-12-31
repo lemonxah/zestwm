@@ -14,7 +14,7 @@ It runs on the screens as a session of its own, in a window of another session, 
 
 ## Start
 
-- Login screen: choose `zestwm`. The package installs `share/wayland-sessions/zestwm.desktop`
+- Login screen: choose `Zest`. The package installs `share/wayland-sessions/zestwm.desktop`
 - Text console: run `zestwm-watch`, or `zestwm` without a restart after a crash
 - In another session: run `zestwm`. It opens a window
 
@@ -41,7 +41,7 @@ Packages for 64-bit Intel and AMD are on the [releases page](https://github.com/
 - Remove: `sudo ./install.sh --uninstall`, with the same folder if one was given. Use the tarball of the installed version
 - Update: run `sudo ./install.sh` of the new version. If `/etc/xdg/xdg-desktop-portal-wlr/zestwm` was changed, it stays as it is
 - Try it without installing: `bin/zestwm` opens a window in the running session
-- If the login screen does not show `zestwm`, it does not look in `/usr/local/share/wayland-sessions`: `sudo ln -s /usr/local/share/wayland-sessions/zestwm.desktop /usr/share/wayland-sessions/`. Delete this link when you remove zestwm
+- If the login screen does not show `Zest`, it does not look in `/usr/local/share/wayland-sessions`: `sudo ln -s /usr/local/share/wayland-sessions/zestwm.desktop /usr/share/wayland-sessions/`. Delete this link when you remove zestwm
 
 It needs glibc 2.35 or newer and these from the system: `libinput`, `libseat`, `libudev`, `libgbm`, `libxkbcommon`, `libwayland`, EGL and OpenGL ES drivers such as `mesa`, `Xwayland` for X11 programs, and `xdg-desktop-portal-wlr` with `slurp` for screen sharing.
 
@@ -92,7 +92,7 @@ Super+J turns `main` and `centre` by a quarter.
 
 ## Workspaces and screens
 
-Each screen shows one workspace. A workspace belongs to the screen that has it in `workspaces`, or else to the screen on which it was opened first. If a screen is disconnected, its workspaces go to another screen, and come back with it.
+Each screen shows one workspace. A workspace belongs to the screen that has it in `workspaces` or in its share of them, see [Displays](#displays), or else to the screen on which it was opened first. If a screen is disconnected, its workspaces go to another screen, and come back with it.
 
 Taskbars with `ext-workspace` list workspaces and change them. `wlr-randr`, `kanshi` and other programs with `wlr-output-management` change mode, scale, rotation, place and variable refresh rate of the screens. Such a change lasts until the settings are read again. Free places become rows of screens, as in `arrangement`. Mirrored screens and modes that the screen does not list are refused.
 
@@ -125,8 +125,8 @@ While `zestwm` runs in a window, Alt takes the place of Super.
 | Super+Shift+C | Pick a colour and copy it |
 | Super+M | End the session |
 | Super+Shift+arrow | Move the window in that direction |
-| Super+1 to 9 | Go to a workspace |
-| Super+Shift+1 to 9 | Move the window to a workspace |
+| Super+1 to 9, Super+0 | Go to a workspace. 0 is workspace 10 |
+| Super+Shift+1 to 9, Super+Shift+0 | Move the window to a workspace |
 | Super+W | Tabbed or tiled workspace |
 | Super+S | Stacked or tiled workspace |
 | Super+D | Tiled workspace, with the layout it had |
@@ -207,6 +207,7 @@ terminal = "zestterm"
 
 [theme]
 name = "glass"
+dynamic = true
 style = "zestwm/style.css"
 colours = "zestshell/theme.toml"
 
@@ -251,6 +252,16 @@ passes = 2
 vibrancy = 12
 noise = 1
 
+[dim]
+enabled = false
+strength = 25
+
+[particles]
+enabled = false
+kind = "sparks"
+amount = 60
+colour = "accent"
+
 [animations]
 enabled = true
 speed = 100
@@ -260,6 +271,7 @@ movement = true
 workspaces = "slide"
 panels = true
 wobble = false
+dodge = true
 
 [layout]
 mode = "tiled"
@@ -338,13 +350,17 @@ place = [-20, -20]
 
 - The names for `[shortcuts]` are in `zwmctl options`. An empty text turns a shortcut off
 - `gap` is the space between windows, and `outer-gap` the space to the edges of the screen
-- Windows in fullscreen have no border, rounded corners, shadow or opacity
+- `opacity` is for the window with focus and `inactive-opacity` for the others, from 10 to 100 percent. `[blur]` blurs what is behind. A rule for windows with `opacity` wins over both
+- Windows in fullscreen have no border, rounded corners or shadow, and are always opaque
 - `[gradient]` colours the border of the window with focus from `active` over `middle` to `end`. `angle` is in degrees
 - `[glow]` draws light around the window with focus
 - `over-fullscreen` has the apps whose new windows open above their own fullscreen window, on its screen and floating, with commas between them. The names are the same as in `[rules]`. It is empty by default: new windows open on the screen with the pointer, and behind a fullscreen window if there is one. If the program asks for the focus for its new window, as Firefox does, the other window leaves fullscreen. Dialogs always open above their window
 - `[blur]` works behind windows and panels that are not opaque. `vibrancy` makes the blurred colours stronger, and `noise` hides steps between them. Both are in percent
 - `curve` is `smooth`, `gentle`, `overshoot` or `linear`. `windows` is `grow`, `fade` or `none`, for windows that open and close. `workspaces` is `slide`, `slide-vertical`, `fade` or `none`
+- `[dim]` darkens windows without focus. `strength` is between 5 and 80 percent
+- `[particles]` lets particles fall from the left, the right and the bottom edge of the window with focus. They are never above its content or its upper edge. `kind` is `sparks`, `snow`, `embers` or `petals`. `amount` is about the number in the air at once, between 10 and 200. There are none in fullscreen, at edges without space, or without `[animations]`. While they fall, the screen is drawn all the time, which uses more power
 - `wobble` bends windows while they are dragged with the mouse, until they come to rest
+- `dodge` is for the mode `stacked`. When a covered window comes to the front, the windows above it slide aside and go back behind it. Their places do not change, and clicks go to these places also during the movement
 - `mode` in `[layout]` is the mode of new workspaces, and `tiles` their layout. `[workspaces]` has a mode or a layout for one workspace. They are used when a workspace is opened for the first time, and when they change
 - `[theme]` and `[bars]` are described in [Themes](#themes), [Colours](#colours) and [Title bars](#title-bars)
 - `plain` has the names of panels without blur and animations
@@ -360,21 +376,32 @@ place = [-20, -20]
 
 ### Themes
 
-`name` in `[theme]` is the theme for windows, title bars, tabs and panels. The settings app shows all themes with a picture on the page Appearance.
+`name` in `[theme]` is the theme for windows, title bars, tabs and panels. It also has colours, and styles for the bar and the notifications of zestshell. The settings app shows all themes with a picture on the page Appearance, in the tab Theme.
 
-| Theme | Look |
-| --- | --- |
-| `glass` | Blurred background below the colours of the wallpaper. The settings app calls it Dynamic |
-| `flat` | One opaque colour |
-| `dots` | Glass with coloured round buttons on the left |
-| `wide` | Glass with wide buttons and the title on the left |
+| Theme | In the settings app | Look |
+| --- | --- | --- |
+| `glass` | Glass | Blurred title bars with light on the upper part |
+| `flat` | Flat | Opaque title bars in one colour |
+| `dots` | Coloured dots | Glass with round, coloured buttons on the left |
+| `wide` | Wide buttons | Glass with buttons as high as the bar |
+| `catppuccin` | Catppuccin | Pastel colours, large corners and coloured dots |
+| `dracula` | Dracula | Purple and pink on a dark ground, with a gradient |
+| `everforest` | Everforest | Soft greens, with the title on the left |
+| `gruvbox` | Gruvbox | Warm colours without corners, with a line below the bar |
+| `nord` | Nord | Cool blues, thin borders and small corners |
+| `one` | Atom One | Neutral colours, with buttons as high as the bar |
+| `rose-pine` | Rosé Pine | Muted rose and violet, with blurred bars and large corners |
+| `solarized` | Solarized | Square buttons and a line below the bar |
+| `tokyo-night` | Tokyo Night | Blue and violet on a dark ground, with a bright line and title |
+
+`dynamic` in `[theme]` chooses the colours. With `true`, the usual value, they come from the file in `colours`, which zestshell writes for the wallpaper. With `false` they come from the theme. See [Colours](#colours).
 
 An own theme is a stylesheet `NAME.css`, or a folder `NAME` with at least one of these files:
 
 | File | |
 | --- | --- |
 | `style.css` | The stylesheet, see [Stylesheets](#stylesheets) |
-| `theme.toml` | Optional `name` and `about` for the settings app, `based-on` with the name of another theme, and `[bars]` with the keys in [Title bars](#title-bars) |
+| `theme.toml` | Optional `name` and `about` for the settings app, `based-on` with the name of another theme, and the tables below |
 | Pictures | SVG or PNG files for the stylesheet or for [title bars](#title-bars) |
 
 ```toml
@@ -382,19 +409,45 @@ name = "Ocean"
 about = "Blue title bars"
 based-on = "flat"
 
+[windows]
+rounding = 4
+
 [bars]
 height = 28
+
+[colours]
+background = "#101c26"
+accent = "#4fc3f7"
+
+[light]
+background = "#eef6fa"
+accent = "#0277a8"
+
+[shell]
+bar = "flat"
+notifications = "outline"
 ```
+
+| Table | |
+| --- | --- |
+| `[windows]` | `border`, `rounding`, `active` and `inactive`. They are used while the key is not in `[windows]` of `config.toml` |
+| `[bars]` | The keys in [Title bars](#title-bars) |
+| `[colours]` | Colours for `dynamic = false`, with the names in [Colours](#colours) and `#rrggbb` |
+| `[light]` | The same for light mode. It is used while `background` in the file of `colours` in `[theme]` is light |
+| `[shell]` | `bar` and `notifications`: `glass`, `flat`, `transparent`, `neon`, `outline`, `gradient` or `round`. zestwm only passes them on, see `theme` in [zwmctl](#zwmctl) |
+
+A theme has all of this from the one it is based on, and replaces single keys. Names of colours that are missing have the fixed colours.
 
 The folders for themes are `~/.config/zestwm/themes`, `~/.local/share/zestwm/themes`, `/usr/local/share/zestwm/themes` and `/usr/share/zestwm/themes`. If a name is in several of them, the first one is used. Changes of the theme and its pictures are used within a second. If a theme cannot be read, `zwmctl configerrors` shows why, and `glass` is used.
 
 ### Stylesheets
 
-A stylesheet in CSS changes the desktop, windows, title bars, tabs and what is around panels. Three are read one after the other. A later one wins over the earlier ones, whatever the selectors are. Within one of them the weight of the selectors counts, as in CSS:
+A stylesheet in CSS changes the desktop, windows, title bars, tabs and what is around panels. Four are read one after the other. A later one wins over the earlier ones, whatever the selectors are. Within one of them the weight of the selectors counts, as in CSS:
 
 1. The settings in `config.toml` and `theme.toml`, as `zwmctl stylesheet` prints them
 2. `style.css` of the theme, after those of the themes it is based on
 3. The file in `style` of `[theme]`. It is `~/.config/zestwm/style.css`, and is used with every theme
+4. The title bars that `[bars]` in `config.toml` changes: `preset`, and the keys that are there. All others stay as the stylesheets have them
 
 ```css
 window {
@@ -478,6 +531,7 @@ Selectors work as in CSS: `*`, `>`, `+`, `~`, `,`, `[name^="x"]`, `:not()`, `:is
 | `shadow-falloff`, `glow-falloff` | As above. How fast a shadow ends, 0.1 to 10. One number for each shadow |
 | `backdrop-filter` | `window`, `titlebar`, `panel`. `blur(20px)`, `saturate(150%)`, `noise(2%)` |
 | `opacity` | `window`, `panel`, `titlebar` and everything in it, `mark` |
+| `dim` | `window`. How dark it is, such as `25%`, or `none` |
 | `width`, `height` | `titlebar`, `buttons`, `button`, `spacer`, `icon`, `mark` |
 | `margin` | `titlebar` and everything in it, `mark` |
 | `padding` | `workspace`, `titlebar`, `buttons`, `tab`, `title` |
@@ -528,20 +582,36 @@ Not there are `inset` shadows, round and conic gradients, `em` and `rem`, `::bef
 
 ### Colours
 
-A colour in `config.toml` and `theme.toml` is `#rrggbb`, a name, or a mix of two: `"accent 40% surface"` is 40 % `accent` and 60 % `surface`. This works in `[windows]`, `[gradient]`, `[shadow]`, `[glow]` and `[bars]`.
+A colour in `config.toml` and `theme.toml` is `#rrggbb`, a name, or a mix of two: `"accent 40% surface"` is 40 % `accent` and 60 % `surface`. This works in `[windows]`, `[gradient]`, `[shadow]`, `[glow]`, `[particles]` and `[bars]`.
 
-The names are `background`, `surface`, `surface-raised`, `text`, `text-muted`, `accent`, `accent-second`, `accent-text`, `border`, `success`, `warning` and `danger`. They are read from the file in `colours` of `[theme]`, which has lines such as `accent = "#00d9fb"`. The path is inside `~/.config`, starts with `~/`, or is a whole path. The usual file is the one that zestshell writes for the wallpaper. Names that are not in the file, and all names if `colours` is empty, have fixed colours. A change of the file is used within a second.
+The names are `background`, `surface`, `surface-raised`, `text`, `text-muted`, `accent`, `accent-second`, `accent-text`, `border`, `success`, `warning` and `danger`. With `dynamic = false` in `[theme]` they are those of the theme, and a theme without colours has the fixed ones. Otherwise they are read from the file in `colours` of `[theme]`, which has lines such as `accent = "#00d9fb"`. The path is inside `~/.config`, starts with `~/`, or is a whole path. The usual file is the one that zestshell writes for the wallpaper. Names that are not in the file, and all names if `colours` is empty, have fixed colours. A change of the file is used within a second.
 
-The settings app shows the colour that a name has at the moment. A colour that is chosen there is written as `#rrggbb` and no longer follows the file.
+The settings app shows the colour that a name has at the moment. A colour that is chosen there is written as `#rrggbb` and no longer follows the file or the theme.
 
 ### Title bars
 
-`[bars]` changes the title bars of the theme that is chosen, or in `theme.toml` those of the theme. A stylesheet wins over these keys.
+`[bars]` in `config.toml` changes the title bars of the theme that is chosen. It wins over the stylesheet of the theme. Only `preset` and the keys that are there change something. In `theme.toml`, `[bars]` has the title bars of the theme, and a stylesheet wins over it.
+
+`preset` is a look for title bars. It lies between the theme and the other keys, and does not change windows:
+
+| `preset` | Look |
+| --- | --- |
+| `theme` | That of the theme |
+| `flat` | One opaque colour |
+| `transparent` | Only the title and the buttons |
+| `glass` | Blurred, with light on the upper part |
+| `neon` | Dark, with a glow in the accent colour |
+| `underline` | A line in the accent colour below the bar |
+| `dots` | Only the buttons are changed |
+| `wide` | Buttons as high as the bar. The bar itself is not changed |
+
+When a preset is chosen in the settings app, the keys that it sets are removed from `config.toml`. Without the settings app, keys that are there win over the preset.
 
 These are the keys, with the values of `glass`:
 
 ```toml
 [bars]
+preset = "theme"
 tabs = true
 height = 30
 margin = 6
@@ -630,6 +700,8 @@ Each `[[window]]` is a rule for new windows. If several rules fit, a later one r
 [displays]
 main = "DP-3"
 arrangement = [["DP-2", "DP-3", "DP-1"]]
+workspaces = 10
+order = ["DP-2", "DP-3", "DP-1"]
 
 [displays.DP-3]
 on = true
@@ -657,6 +729,8 @@ workspaces = [1, 2, 3]
 - Without `mode`, or when the screen does not have this mode, the screen chooses it
 - `scale` is between 0.5 and 4, and `rotation` is 0, 90, 180 or 270 degrees clockwise
 - If every connected screen is off, the main screen stays on
+- `workspaces` in `[displays]` is the number of workspaces that are shared out evenly between the screens in `order`, up to 20. The first screens get the rest: with 10 and the order above, DP-2 has 1 to 4, DP-3 has 5 to 7 and DP-1 has 8 to 10. Without `order`, all screens that are on share them from left to right. A screen in `order` that is not connected keeps its numbers. A screen that is not in `order` shows the next free workspace. With 0, only `workspaces` of each screen is used
+- `workspaces` of a screen names single ones. They are taken from the other screens. The page Workspaces of the settings app removes these lists when the number or the order is changed there
 
 The settings app of zestshell shows the same settings while `zestwm` runs. Shortcuts, rules, programs and entries of lists are added, changed and removed there without Apply, and Undo takes back the last of these changes on the page. The packages install the file it needs for this, `share/zestshell/settings/zestwm.toml`.
 
@@ -730,6 +804,7 @@ The socket is `$XDG_RUNTIME_DIR/zestwm/<display>.sock`, and its path is in `ZEST
 | `opened`, `closed` | `window` | A window opens or closes |
 | `changed` | `window`, `changes` | `changes` has the names of the fields that are different, such as `fullscreen` |
 | `capture-started`, `capture-stopped` | `capture` | A program starts or stops to record or share a screen or a window |
+| `theme` | `name` | Another theme is used, or `dynamic`, its colours or its `[shell]` change. `zwmctl theme` has the new values |
 | `reloaded` | `problem` | The settings file was read again |
 
 `monitors`, `workspaces`, `window` and `capture` have the fields of `zwmctl monitors`, `workspaces`, `clients` and `captures`. `clients` also has `recent` and `identifier`. For a window that was put aside, `workspace` is 0 and `from` is the workspace it left. `aside` in `workspaces` is the count of these windows.
@@ -744,6 +819,23 @@ The socket is `$XDG_RUNTIME_DIR/zestwm/<display>.sock`, and its path is in `ZEST
 - Previews of `zest_preview_manager_v1` are not captures
 - One picture is not a capture. With `ext-image-copy-capture`, a capture starts when the program asks for the second picture and stops when its session ends. With `wlr-screencopy`, it starts with the second picture of a screen within 2 seconds and stops 2 to 3 seconds after the last one, or when the program ends
 - The events tell what changes after the connection. `zwmctl captures` shows the captures that run already
+
+### Theme
+
+`zwmctl -j theme` prints what other programs need to follow the theme, as zestshell does:
+
+```json
+{
+  "name": "nord",
+  "dynamic": false,
+  "colours": {"background": "#2e3440", "surface": "#3b4252", "...": "..."},
+  "light": null,
+  "shell": {"bar": "flat", "notifications": "flat"}
+}
+```
+
+- `colours` and `light` have all 12 names, or are `null` if the theme does not have them. They do not depend on `dynamic`
+- `bar` and `notifications` are `null` if the theme does not set them
 
 ### Idle
 

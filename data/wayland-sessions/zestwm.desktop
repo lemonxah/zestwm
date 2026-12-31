@@ -1,8 +1,8 @@
 [Desktop Entry]
-Name=zestwm
+Name=Zest
 Comment=Tiling Wayland session
 Exec=/usr/bin/systemd-cat --identifier=zestwm /usr/bin/zestwm-watch
 TryExec=/usr/bin/zestwm
 Type=Application
 DesktopNames=zestwm
-Keywords=tiling;wayland;compositor;
+Keywords=zestwm;tiling;wayland;compositor;

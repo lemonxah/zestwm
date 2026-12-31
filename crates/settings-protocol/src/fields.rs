@@ -232,6 +232,20 @@ impl Group {
 }
 
 impl Page {
+    pub fn under(self, entry: &str) -> Self {
+        Self {
+            under: Some(entry.into()),
+            ..self
+        }
+    }
+
+    pub fn first(self) -> Self {
+        Self {
+            first: true,
+            ..self
+        }
+    }
+
     pub fn last(self) -> Self {
         Self { last: true, ..self }
     }
@@ -465,6 +479,7 @@ impl Field {
             picture: value.filter(|file| is_picture(file)).map(Into::into),
             offers: false,
             round: false,
+            chooser: None,
         };
         Self::new(id, label, value.into(), Value::Null, kind)
     }

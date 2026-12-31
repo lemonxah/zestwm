@@ -1,9 +1,14 @@
 use crate::config::Config;
+use crate::presets::{self, KEY, OF_THE_THEME, PRESETS};
 use crate::style::{
     Align, BAR_HEIGHTS, BUTTON_SIZES, BUTTON_SPACES, Bars, Button, Deed, FONT_SIZES, LINES, Look,
     MARGINS, PERCENTS, Shape, Slope, Wheel, When, listed,
 };
-use zestshell_settings_protocol::{Choice, Field, Group, Kind, Page};
+use zestshell_settings_protocol::{Choice, Field, Group, Kind, Live, Page};
+
+pub(crate) const PRESET: &str = "bars.preset";
+pub(crate) const PREVIEW: &str = "bars.preview";
+const TIP: &str = "Drawn larger than on the screen. At the bottom left, the pointer is on Close.";
 
 type Known = (&'static str, &'static str);
 
@@ -267,23 +272,41 @@ fn mouse(own: &Bars, usual: &Bars) -> Vec<Field> {
     ]
 }
 
+fn preset(config: &Config) -> Field {
+    let of_the_theme = Choice::new(OF_THE_THEME, "Of the theme").note("Nothing is changed.");
+    let others = PRESETS
+        .iter()
+        .map(|preset| Choice::new(preset.name, preset.label).note(preset.about));
+    let options = std::iter::once(of_the_theme).chain(others).collect();
+    let own = presets::chosen(&config.bars);
+    Field::choice(PRESET, "Preset", own, OF_THE_THEME, options).drawn()
+}
+
 pub(crate) fn page(config: &Config, look: &Look) -> Page {
     let mut plain = config.clone();
-    plain.bars.clear();
+    plain.bars.retain(|name, _| name == KEY);
     let (plain, _) = Look::of(&plain);
     let (own, usual) = (&look.bars, &plain.bars);
+    let live = Live {
+        tip: Some(TIP.into()),
+        ..Live::default()
+    };
     Page::new(
         "Title bars",
         vec![
-            Group::new("Bar", ground(own, usual)).note(
-                "Title bars are above windows in stacked mode that do not draw their own, and in tabbed mode. These settings change the chosen theme.",
+            Group::new("", vec![Field::windows(PREVIEW, "Preview", live).drawn()]),
+            Group::new("Preset", vec![preset(config)]).note(
+                "A preset changes the title bars of the chosen theme. The settings below change the preset.",
             ),
-            Group::new("Title", title(own, usual)),
             Group::new("Buttons", of_buttons(own, usual))
                 .note("The icon moves the window, as the title does. Tiles have no buttons."),
             Group::new("Background of the buttons", of_plates(own, usual)).note(
                 "A button with a colour of its own is opaque. The others have the colour and the opacity of all buttons.",
             ),
+            Group::new("Bar", ground(own, usual)).note(
+                "Title bars are above windows in stacked mode that do not draw their own, and in tabbed mode.",
+            ),
+            Group::new("Title", title(own, usual)),
             Group::new("Mouse", mouse(own, usual)),
         ],
     )

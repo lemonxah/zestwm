@@ -2,6 +2,7 @@ use crate::config::{Config, Opening};
 use crate::palette::{NAMES, Palette};
 use crate::pictures::Pictures;
 use crate::style::{Align, Bars, Button, Shape, Slope, When};
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::path::Path;
 
@@ -62,20 +63,60 @@ fn number(own: f64) -> f64 {
     (own * 100.0).round() / 100.0
 }
 
-struct Out(String);
+struct Line {
+    keys: String,
+    name: &'static str,
+    value: String,
+}
 
-impl Out {
+fn line(keys: impl Into<String>, name: &'static str, value: impl Into<String>) -> Line {
+    Line {
+        keys: keys.into(),
+        name,
+        value: value.into(),
+    }
+}
+
+struct Out<'a> {
+    text: String,
+    only: Option<&'a BTreeSet<String>>,
+}
+
+impl Out<'_> {
     fn rule(&mut self, selector: &str, lines: &[(&str, String)]) {
-        let _ = writeln!(self.0, "{selector} {{");
+        let _ = writeln!(self.text, "{selector} {{");
         for (name, value) in lines {
-            let _ = writeln!(self.0, "  {name}: {value};");
+            let _ = writeln!(self.text, "  {name}: {value};");
         }
-        let _ = writeln!(self.0, "}}\n");
+        let _ = writeln!(self.text, "}}\n");
+    }
+
+    fn own(&mut self, selector: &str, lines: impl IntoIterator<Item = Line>) {
+        let is_wanted = |line: &Line| {
+            self.only
+                .is_none_or(|only| line.keys.split(' ').any(|key| only.contains(key)))
+        };
+        let lines = lines.into_iter().filter(is_wanted);
+        let lines: Vec<_> = lines.map(|line| (line.name, line.value)).collect();
+        if !lines.is_empty() {
+            self.rule(selector, &lines);
+        }
+    }
+
+    fn is_section(&self) -> bool {
+        self.only.is_some()
+    }
+
+    fn on(&self, usual: &'static str, section: &'static str) -> &'static str {
+        if self.is_section() { section } else { usual }
     }
 }
 
 pub fn usual(config: &Config, bars: &Bars, palette: &Palette, pictures: &Pictures) -> String {
-    let mut out = Out(String::new());
+    let mut out = Out {
+        text: String::new(),
+        only: None,
+    };
     let names = NAMES.map(|(name, _)| (format!("--{name}"), palette.dyed(name)));
     let names: Vec<(&str, String)> = names
         .iter()
@@ -88,18 +129,8 @@ pub fn usual(config: &Config, bars: &Bars, palette: &Palette, pictures: &Picture
     );
     windows(&mut out, config);
     let blur = &config.blur;
-    let haze = format!(
-        "blur({}px {}) saturate({}%) noise({}%)",
-        blur.size,
-        blur.passes,
-        100 + blur.vibrancy,
-        blur.noise
-    );
-    let hazed = |is_on: bool| {
-        if is_on { haze.clone() } else { "none".into() }
-    };
-    out.rule("window", &[("backdrop-filter", hazed(blur.windows))]);
-    out.rule("panel", &[("backdrop-filter", hazed(blur.panels))]);
+    out.rule("window", &[("backdrop-filter", haze(config, blur.windows))]);
+    out.rule("panel", &[("backdrop-filter", haze(config, blur.panels))]);
     if config.animations.panels {
         let curve = config.animations.curve.name();
         out.rule(
@@ -122,12 +153,37 @@ pub fn usual(config: &Config, bars: &Bars, palette: &Palette, pictures: &Picture
             ],
         );
     }
-    let is_glass = bars.blur && bars.opacity.min(bars.inactive_opacity) < 100;
-    titlebars(&mut out, config, bars, pictures, hazed(is_glass));
+    titlebars(&mut out, config, bars, pictures);
     texts(&mut out, bars);
     plates(&mut out, bars, pictures);
     marks(&mut out, config);
-    out.0
+    out.text
+}
+
+pub fn section(config: &Config, bars: &Bars, only: &BTreeSet<String>) -> String {
+    let mut out = Out {
+        text: String::new(),
+        only: Some(only),
+    };
+    let pictures = Pictures::new();
+    titlebars(&mut out, config, bars, &pictures);
+    texts(&mut out, bars);
+    plates(&mut out, bars, &pictures);
+    out.text
+}
+
+fn haze(config: &Config, is_on: bool) -> String {
+    let blur = &config.blur;
+    if !is_on {
+        return "none".into();
+    }
+    format!(
+        "blur({}px {}) saturate({}%) noise({}%)",
+        blur.size,
+        blur.passes,
+        100 + blur.vibrancy,
+        blur.noise
+    )
 }
 
 fn windows(out: &mut Out, config: &Config) {
@@ -161,6 +217,11 @@ fn windows(out: &mut Out, config: &Config) {
         0
     };
     let places = if moving.movement { 350 } else { 0 };
+    let dim = if config.dim.enabled {
+        part(config.dim.strength).to_string()
+    } else {
+        "none".into()
+    };
     out.rule(
         "window",
         &[
@@ -176,6 +237,7 @@ fn windows(out: &mut Out, config: &Config) {
             ("shadow-falloff", shadow.falloff.to_string()),
             ("glow-falloff", glow.falloff.to_string()),
             ("opacity", part(own.inactive_opacity).to_string()),
+            ("dim", dim),
             (
                 "transition",
                 format!("place {places}ms {curve}, look 300ms {curve}"),
@@ -204,6 +266,7 @@ fn windows(out: &mut Out, config: &Config) {
                 cast(glow.enabled, glow.range, &glow.colour, glow.opacity),
             ),
             ("opacity", part(own.opacity).to_string()),
+            ("dim", "none".into()),
         ],
     );
     let (opens, closes) = match moving.windows {
@@ -244,20 +307,20 @@ fn shine(percent: i32) -> String {
     )
 }
 
-fn titlebars(out: &mut Out, config: &Config, own: &Bars, pictures: &Pictures, haze: String) {
+fn titlebars(out: &mut Out, config: &Config, own: &Bars, pictures: &Pictures) {
     let curve = config.animations.curve.name();
     let names = |all: &str| {
         let all: Vec<&str> = all.split(',').map(str::trim).collect();
         let all = all.join(" ");
         if all.is_empty() { "none".into() } else { all }
     };
-    out.rule(
+    out.own(
         "titlebar, buttons, button, tab, title, icon, mark",
-        &[("transition", format!("look 300ms {curve}"))],
+        [line("", "transition", format!("look 300ms {curve}"))],
     );
-    out.rule(
+    out.own(
         "button:hover, tab:hover",
-        &[("transition", format!("look 100ms {curve}"))],
+        [line("", "transition", format!("look 100ms {curve}"))],
     );
     let has_bar = |state: &str| {
         pictures
@@ -286,7 +349,7 @@ fn titlebars(out: &mut Out, config: &Config, own: &Bars, pictures: &Pictures, ha
         }
         layers.join(", ")
     };
-    let line = |by: i32| {
+    let below = |by: i32| {
         if own.line == 0 {
             return "none".into();
         }
@@ -298,24 +361,45 @@ fn titlebars(out: &mut Out, config: &Config, own: &Bars, pictures: &Pictures, ha
         own.inactive_opacity,
         "inactive",
     );
-    out.rule(
+    let is_glass = own.blur && own.opacity.min(own.inactive_opacity) < 100;
+    let buttons = format!("{} / {}", names(&own.left), names(&own.right));
+    let slice = format!("{}px", own.picture_edge);
+    out.own(
         "titlebar",
-        &[
-            ("height", format!("{}px", own.height)),
-            (
-                "buttons",
-                format!("{} / {}", names(&own.left), names(&own.right)),
+        [
+            line("height", "height", format!("{}px", own.height)),
+            line("left right buttons", "buttons", buttons),
+            line("picture-edge", "background-slice", slice),
+            line(
+                "blur opacity inactive-opacity",
+                "backdrop-filter",
+                haze(config, is_glass),
             ),
-            ("background", quiet),
-            ("background-slice", format!("{}px", own.picture_edge)),
-            ("backdrop-filter", haze),
-            ("border-bottom", line(35)),
+        ],
+    );
+    let edges = "line line-colour";
+    out.own(
+        out.on("titlebar", "window:not(:focus) titlebar, titlebar.tabs"),
+        [
+            line(
+                "inactive inactive-end inactive-opacity gradient shine",
+                "background",
+                quiet,
+            ),
+            line(edges, "border-bottom", below(35)),
         ],
     );
     let bright = ground(&own.active, &own.active_end, own.opacity, "active");
-    out.rule(
+    out.own(
         "window:focus titlebar:not(.tabs)",
-        &[("background", bright), ("border-bottom", line(100))],
+        [
+            line(
+                "active active-end opacity gradient shine",
+                "background",
+                bright,
+            ),
+            line(edges, "border-bottom", below(100)),
+        ],
     );
     let chosen = |opacity: i32| {
         let ground = seen(&own.active, opacity);
@@ -325,24 +409,20 @@ fn titlebars(out: &mut Out, config: &Config, own: &Bars, pictures: &Pictures, ha
             ground
         }
     };
-    out.rule(
+    let of_tabs = "active opacity shine";
+    out.own(
         "tab:selected",
-        &[("background", chosen(own.opacity * 2 / 5))],
+        [line(of_tabs, "background", chosen(own.opacity * 2 / 5))],
     );
-    out.rule(
+    out.own(
         "window:focus tab:selected",
-        &[("background", chosen(own.opacity))],
+        [line(of_tabs, "background", chosen(own.opacity))],
     );
-    out.rule(
-        "tab + tab",
-        &[(
-            "border-left",
-            format!("1px solid {}", seen(&own.inactive_text, 25)),
-        )],
-    );
-    out.rule(
+    let between = format!("1px solid {}", seen(&own.inactive_text, 25));
+    out.own("tab + tab", [line("inactive-text", "border-left", between)]);
+    out.own(
         "tab:selected, tab:selected + tab",
-        &[("border-left", "none".into())],
+        [line("inactive-text", "border-left", "none")],
     );
 }
 
@@ -378,129 +458,158 @@ fn texts(out: &mut Out, own: &Bars) {
             coloured(text)
         ),
     };
-    out.rule(
-        "titlebar",
-        &[
-            ("color", coloured(&own.inactive_text)),
-            ("font-family", font),
-            (
-                "font-size",
-                match own.font_size {
-                    0 => "auto".into(),
-                    size => format!("{size}px"),
-                },
-            ),
-            (
-                "font-weight",
-                if own.bold { "bold" } else { "normal" }.into(),
-            ),
-            ("text-align", align.into()),
-            ("text-shadow", shadow(&own.inactive_text)),
+    let size = match own.font_size {
+        0 => "auto".into(),
+        size => format!("{size}px"),
+    };
+    let weight = if own.bold { "bold" } else { "normal" };
+    out.own(
+        out.on(
+            "titlebar",
+            "window:not(:focus) title, tab:not(:selected) title",
+        ),
+        [
+            line("inactive-text", "color", coloured(&own.inactive_text)),
+            line("text-shadow", "text-shadow", shadow(&own.inactive_text)),
         ],
     );
-    out.rule(
+    out.own(
+        out.on("titlebar", "titlebar, tab, title"),
+        [
+            line("font", "font-family", font),
+            line("font-size", "font-size", size),
+            line("bold", "font-weight", weight),
+            line("title", "text-align", align),
+        ],
+    );
+    let display = if own.title == Align::Hidden {
+        "none"
+    } else {
+        "block"
+    };
+    out.own(
         "title",
-        &[
-            ("padding", "0 10px".into()),
-            (
-                "display",
-                if own.title == Align::Hidden {
-                    "none"
-                } else {
-                    "block"
-                }
-                .into(),
-            ),
+        [
+            line("", "padding", "0 10px"),
+            line("title", "display", display),
         ],
     );
-    let bright = [
-        ("color", coloured(&own.text)),
-        ("text-shadow", shadow(&own.text)),
-    ];
-    out.rule(
+    out.own(
         "window:focus titlebar > title, window:focus tab:selected title",
-        &bright,
+        [
+            line("text", "color", coloured(&own.text)),
+            line("text-shadow", "text-shadow", shadow(&own.text)),
+        ],
     );
     let length = sign_size(own) * EMBLEM_PART;
     let spare = f64::from(own.button_size + own.button_space) - length;
     let beside = (f64::from(own.height) - length) / 2.0;
-    out.rule(
+    let sizes = "button-size button-shape";
+    let side = format!("{}px", number(length));
+    out.own(
         "icon",
-        &[
-            ("width", format!("{}px", number(length))),
-            ("height", format!("{}px", number(length))),
-            ("margin", format!("0 {}px", number(spare / 2.0))),
-            ("opacity", "0.6".into()),
+        [
+            line(sizes, "width", side.clone()),
+            line(sizes, "height", side),
+            line(
+                format!("{sizes} button-space margin"),
+                "margin",
+                format!("0 {}px", number(spare / 2.0)),
+            ),
+            line("", "opacity", "0.6"),
         ],
     );
     let left = number(beside + f64::from(own.margin));
-    out.rule(
+    out.own(
         "titlebar > icon, tab icon",
-        &[("margin", format!("0 {}px 0 {left}px", number(beside)))],
+        [line(
+            format!("{sizes} button-space margin"),
+            "margin",
+            format!("0 {}px 0 {left}px", number(beside)),
+        )],
     );
-    out.rule(
+    out.own(
         "window:focus titlebar:not(.tabs) icon, window:focus tab:selected icon",
-        &[("opacity", "1".into())],
+        [line("", "opacity", "1")],
     );
 }
 
 fn plates(out: &mut Out, own: &Bars, pictures: &Pictures) {
     let cell = own.button_size + own.button_space;
-    out.rule(
+    let margin = format!("{}px", own.margin);
+    out.own(
         "spacer",
-        &[("width", format!("{}px", number(f64::from(cell) / 2.0)))],
+        [line(
+            "button-size button-space",
+            "width",
+            format!("{}px", number(f64::from(cell) / 2.0)),
+        )],
     );
-    out.rule(
+    if out.is_section() {
+        out.own(
+            "titlebar, buttons",
+            [
+                line("margin", "padding-left", "0px"),
+                line("margin", "padding-right", "0px"),
+            ],
+        );
+        out.own("buttons", [line("button-space", "gap", "0px")]);
+    }
+    out.own(
         "buttons.left",
-        &[("margin-left", format!("{}px", own.margin))],
+        [line("margin", "margin-left", margin.clone())],
     );
-    out.rule(
-        "buttons.right",
-        &[("margin-right", format!("{}px", own.margin))],
-    );
+    out.own("buttons.right", [line("margin", "margin-right", margin)]);
     let is_full = own.button_shape == Shape::Full;
-    let mut lines = vec![
-        ("width", format!("{}px", own.button_size)),
-        (
-            "height",
-            if is_full {
-                "100%".into()
-            } else {
-                format!("{}px", own.button_size)
-            },
-        ),
-        (
-            "margin",
-            format!("0 {}px", number(f64::from(own.button_space) / 2.0)),
-        ),
-        (
-            "border-radius",
-            match own.button_shape {
-                Shape::Round => "50%".into(),
-                Shape::Rounded => format!("{ROUNDED_PART}%"),
-                Shape::Square | Shape::Full => "0".into(),
-            },
-        ),
-        ("color", coloured(&own.inactive_text)),
-    ];
-    if is_full {
-        lines.push(("sign-size", format!("{}px", number(sign_size(own)))));
-    }
-    if own.button_sign == When::Never {
-        lines.push(("content", "none".into()));
-    }
-    out.rule("button", &lines);
-    let text = coloured(&own.text);
-    out.rule("window:focus button, button:hover", &[("color", text)]);
-    if own.button_plate != When::Never {
-        for button in BUTTONS {
-            plate(out, own, button);
-        }
+    let size = format!("{}px", own.button_size);
+    let high = if is_full {
+        "100%".to_owned()
+    } else {
+        size.clone()
+    };
+    let round = match own.button_shape {
+        Shape::Round => "50%".to_owned(),
+        Shape::Rounded => format!("{ROUNDED_PART}%"),
+        Shape::Square | Shape::Full => "0".to_owned(),
+    };
+    let sign = if is_full {
+        format!("{}px", number(sign_size(own)))
+    } else {
+        "auto".to_owned()
+    };
+    let content = if own.button_sign == When::Never {
+        "none"
+    } else {
+        "normal"
+    };
+    let sizes = "button-size button-shape";
+    let space = format!("0 {}px", number(f64::from(own.button_space) / 2.0));
+    out.own(
+        "button",
+        [
+            line("button-size", "width", size),
+            line(sizes, "height", high),
+            line("button-space", "margin", space),
+            line("button-shape", "border-radius", round),
+            line(sizes, "sign-size", sign),
+            line("button-sign", "content", content),
+        ],
+    );
+    out.own(
+        out.on("button", "window:not(:focus) button:not(:hover)"),
+        [line("inactive-text", "color", coloured(&own.inactive_text))],
+    );
+    out.own(
+        "window:focus button, button:hover",
+        [line("text", "color", coloured(&own.text))],
+    );
+    for button in BUTTONS {
+        plate(out, own, button);
     }
     if own.button_sign == When::Hover {
-        out.rule(
+        out.own(
             "window titlebar:not(:has(button:hover)) buttons button",
-            &[("content", "none".into())],
+            [line("button-sign", "content", "none")],
         );
     }
     for button in BUTTONS {
@@ -537,43 +646,75 @@ fn plate(out: &mut Out, own: &Bars, button: Button) {
     let name = button.name();
     let text = own.text_of(button);
     let (is_always, is_coloured) = (own.button_plate == When::Always, !text.is_empty());
+    let keys = if is_coloured {
+        format!("button-plate {name}")
+    } else {
+        format!("button-plate {name} button button-opacity")
+    };
     let text = if is_coloured { text } else { &own.button };
     let opacity = if is_coloured { 100 } else { own.button_opacity };
-    let shown = |opacity: i32| {
-        let mut lines = vec![("background", seen(text, opacity))];
+    let is_section = out.is_section();
+    let shown = |keys: &str, opacity: i32, sign: &str| {
+        let mut lines = vec![line(keys, "background", seen(text, opacity))];
         if opacity >= 100 {
-            lines.push(("color", format!("contrast-color({})", coloured(text))));
+            let colour = format!("contrast-color({})", coloured(text));
+            lines.push(line(format!("{keys} text"), "color", colour));
+        } else if is_section {
+            lines.push(line(keys, "color", coloured(sign)));
         }
         lines
     };
+    let quiet = format!("{keys} inactive-button");
+    let elsewhere = format!("window:not(:focus) button.{name}");
+    let focused = if is_section {
+        format!("window:focus button.{name}")
+    } else {
+        format!("window button.{name}")
+    };
     if is_always {
-        out.rule(&format!("button.{name}"), &shown(opacity));
+        out.own(&focused, shown(&keys, opacity, &own.text));
         if !own.inactive_button.is_empty() {
-            out.rule(
-                &format!("window:not(:focus) button.{name}"),
-                &[
-                    ("background", coloured(&own.inactive_button)),
-                    ("color", coloured(&own.inactive_text)),
+            out.own(
+                &elsewhere,
+                [
+                    line(&*quiet, "background", coloured(&own.inactive_button)),
+                    line(&*quiet, "color", coloured(&own.inactive_text)),
+                ],
+            );
+        } else if is_section {
+            out.own(&elsewhere, shown(&quiet, opacity, &own.inactive_text));
+        }
+    } else if is_section {
+        for (selector, sign) in [(&focused, &own.text), (&elsewhere, &own.inactive_text)] {
+            out.own(
+                selector,
+                [
+                    line(&*keys, "background", "none"),
+                    line(&*keys, "color", coloured(sign)),
                 ],
             );
         }
+    }
+    if own.button_plate == When::Never {
+        return;
     }
     let over = if is_always && !is_coloured {
         (opacity * 2).min(100)
     } else {
         opacity
     };
-    out.rule(&format!("window button.{name}:hover"), &shown(over));
-    out.rule(
+    out.own(
+        &format!("window button.{name}:hover"),
+        shown(&keys, over, &own.text),
+    );
+    let pressed = format!(
+        "color-mix(in srgb, {} 75%, {})",
+        seen(text, over),
+        if over >= 100 { "black" } else { "#00000080" }
+    );
+    out.own(
         &format!("window button.{name}:hover:active"),
-        &[(
-            "background",
-            format!(
-                "color-mix(in srgb, {} 75%, {})",
-                seen(text, over),
-                if over >= 100 { "black" } else { "#00000080" }
-            ),
-        )],
+        [line(&*keys, "background", pressed)],
     );
 }
 

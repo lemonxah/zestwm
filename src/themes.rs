@@ -8,6 +8,9 @@ use zestshell_settings_protocol::{Button, Choice, Field, Group, Live, Page};
 
 pub(crate) const NAME: &str = "theme.name";
 pub(crate) const EFFECTS: &str = "effects.preview";
+const OF_EFFECTS: [&str; 2] = ["dim.enabled", "particles.enabled"];
+pub(crate) const APPEARANCE: &str = "Appearance";
+const DYNAMIC: &str = "theme.dynamic";
 const PREVIEW: &str = "theme.preview";
 const NEW: &str = "theme.new";
 const FOLDER: &str = "theme.folder";
@@ -45,7 +48,7 @@ fn choices(own: &str) -> Vec<Choice> {
         .into_iter()
         .map(|theme| {
             let group = match theme.origin {
-                Origin::Zestwm => "Colours of the wallpaper",
+                Origin::Zestwm => "Built in",
                 Origin::Installed => "Installed",
                 Origin::User => "Your own",
             };
@@ -63,9 +66,10 @@ fn choices(own: &str) -> Vec<Choice> {
 }
 
 pub(crate) fn preview(id: &str) -> Field {
-    let switches = Uses::NAMES.map(str::to_owned);
+    let own: &[&str] = if id == EFFECTS { &OF_EFFECTS } else { &[] };
+    let switches = Uses::NAMES.iter().chain(own);
     let live = Live {
-        switches: switches.into(),
+        switches: switches.map(|id| (*id).to_owned()).collect(),
         tip: Some(TIP.into()),
         ..Live::default()
     };
@@ -79,16 +83,14 @@ pub(crate) fn page(config: &Config) -> Page {
         label: label.into(),
         ..Button::default()
     };
-    let theme = vec![
-        Field::choice(NAME, "Theme", &own.name, &usual.name, choices(&own.name)).drawn(),
-        Field::buttons(
-            "theme.files",
-            "Own themes",
-            vec![
-                button(NEW, "New stylesheet"),
-                button(FOLDER, "Open the folder"),
-            ],
-        ),
+    let theme = Field::choice(NAME, "Theme", &own.name, &usual.name, choices(&own.name)).drawn();
+    let buttons = vec![
+        button(NEW, "New stylesheet"),
+        button(FOLDER, "Open the folder"),
+    ];
+    let folder = Field::buttons("theme.files", "Files", buttons)
+        .help("In ~/.config/zestwm/themes: a stylesheet such as ocean.css, or a folder with theme.toml, style.css and pictures.");
+    let files = vec![
         Field::text(
             "theme.style",
             "Changes for all themes",
@@ -104,14 +106,21 @@ pub(crate) fn page(config: &Config) -> Page {
         )
         .help("Inside ~/.config, or a whole path. Empty uses fixed colours."),
     ];
-    let note = "The look of windows and title bars. A theme is a stylesheet such as ocean.css, or a folder with style.css, theme.toml and pictures, in ~/.config/zestwm/themes.";
+    let dynamic = Field::toggle(DYNAMIC, "Dynamic", own.dynamic, usual.dynamic)
+        .help("The colours follow the wallpaper. Otherwise the theme has its own.");
     Page::new(
-        "Appearance",
+        "Theme",
         vec![
             Group::new("", vec![preview(PREVIEW)]),
-            Group::new("Theme", theme).note(note),
+            Group::new("Colours", vec![dynamic]),
+            Group::new("Own themes", vec![folder]),
+            Group::new("Theme", vec![theme]).note(
+                "A theme sets the colours of windows, the bar, popups and apps, and the shape of windows and title bars.",
+            ),
+            Group::new("Files", files),
         ],
     )
+    .under(APPEARANCE)
 }
 
 pub(crate) fn uses_of_the_theme(config: &Config) -> Uses {

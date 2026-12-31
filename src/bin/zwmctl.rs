@@ -22,8 +22,8 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   cursorpos                     Place of the pointer
   devices                       Keyboards, mice, pens and touch screens
   elements [WINDOW]             Elements of a window that stylesheets can choose
-  events                        Print changes of windows, workspaces, screens and
-                                captures until it is stopped
+  events                        Print changes of windows, workspaces, screens,
+                                captures and the theme until it is stopped
   getoption ID                  One setting
   instances                     Sessions of zestwm that run
   keyword ID VALUE              Change a setting until the next reload
@@ -49,6 +49,8 @@ Usage: zwmctl [OPTION...] COMMAND [ARGUMENT...]
   shutdown cancel               Stop waiting and keep the session
   stylesheet                    The settings and the theme.toml as a stylesheet, which
                                 the style.css files change
+  theme                         The theme with its own colours and the styles that
+                                it has for the bar and notifications
   version                       Version of zestwm
   workspaces                    Workspaces with windows or on a screen
 

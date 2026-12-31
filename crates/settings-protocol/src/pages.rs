@@ -41,6 +41,9 @@ fn in_strip(strip: &mut Strip, change: Change<'_>) {
     ] {
         change(id);
     }
+    if let Some(look) = &mut strip.look {
+        look.ids().into_iter().for_each(change);
+    }
     strip.lists.iter_mut().for_each(change);
     let samples = strip.samples.values_mut();
     let pictures = samples.filter_map(|sample| sample.pictures.as_mut());
@@ -68,6 +71,7 @@ fn in_field(field: &mut Field, change: Change<'_>) {
             opens.for_each(change);
         }
         Kind::Windows { live } => in_live(live, change),
+        Kind::File { chooser, .. } => chooser.iter_mut().for_each(change),
         _ => {}
     }
 }
@@ -101,6 +105,7 @@ impl Page {
     }
 
     fn take(&mut self, other: Self) {
+        self.first |= other.first;
         self.last &= other.last;
         self.groups.extend(other.groups);
         self.buttons.extend(other.buttons);
@@ -122,7 +127,10 @@ pub fn joined(mut pages: Vec<Page>) -> Vec<Page> {
     let mut whole: Vec<Page> = Vec::new();
     for page in pages {
         let mut known = whole.iter_mut();
-        let same = known.find(|one| one.title == page.title && one.is_plain() && page.is_plain());
+        let same = known.find(|one| {
+            let is_same = one.title == page.title && one.under == page.under;
+            is_same && one.is_plain() && page.is_plain()
+        });
         match same {
             Some(same) => same.take(page),
             None => whole.push(page),
@@ -185,6 +193,37 @@ mod tests {
     }
 
     #[test]
+    fn pages_under_one_name_are_one_entry() {
+        let under = |title: &str, name: &str| page(title, &[]).under(name);
+        let whole = joined(vec![
+            page("Look", &["a"]),
+            under("Look", "Bar"),
+            under("Parts", "Bar"),
+            page("Sound", &["b"]),
+            under("One", "Other"),
+        ]);
+        let description = Description {
+            protocol: PROTOCOL,
+            problem: None,
+            pages: whole,
+        };
+        let entries: Vec<_> = description.entries().collect();
+        assert_eq!(entries, [0..1, 1..3, 3..4, 4..5]);
+        assert_eq!(description.beside(2), 1..3);
+        let names = description.pages.iter().map(Page::entry);
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            ["Look", "Bar", "Bar", "Sound", "Other"]
+        );
+    }
+
+    #[test]
+    fn a_page_stays_first_when_another_one_joins_it() {
+        let whole = joined(vec![page("A", &["a"]), page("A", &["b"]).first()]);
+        assert!(whole.len() == 1 && whole[0].first);
+    }
+
+    #[test]
     fn every_id_of_a_page_is_renamed() {
         let form = Field::form(
             "new",
@@ -195,7 +234,11 @@ mod tests {
         );
         let toggle = Field::toggle("item.on", "On", true, true);
         let choice = Field::text("item.name", "Name", "", "").when("item.on", &["true"]);
-        let group = Group::new("", vec![form, toggle, choice]);
+        let mut file = Field::file("item.file", "File", None, &["png"]);
+        if let Kind::File { chooser, .. } = &mut file.kind {
+            *chooser = Some("item.file.choose".into());
+        }
+        let group = Group::new("", vec![form, toggle, choice, file]);
         let item = Item {
             buttons: vec![Button::new("item.remove", "Remove")],
             ..Item::new("item", "Item", vec![Tab::new("", vec![group])]).switch("item.on")
@@ -222,6 +265,8 @@ mod tests {
             "new.add",
             "item.on",
             "item.name",
+            "item.file",
+            "item.file.choose",
             "item.remove",
             "item",
             "look",

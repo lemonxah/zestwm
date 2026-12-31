@@ -1,33 +1,36 @@
 use crate::binds::Action;
 use crate::config::{
-    self, ANGLES, BLUR_PASSES, BLUR_SIZES, BORDERS, Change, Config, DELAYS, FALLOFFS, FINGERS,
-    GAPS, NOISES, OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS, SHADOW_RANGES, SPEEDS,
-    Switching,
+    self, AMOUNTS, ANGLES, BLUR_PASSES, BLUR_SIZES, BORDERS, Change, Config, DELAYS, DIMS,
+    FALLOFFS, FINGERS, GAPS, NOISES, OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS,
+    SHADOW_RANGES, SPEEDS, Switching,
 };
 use crate::control::names;
 use crate::devices;
-use crate::displays::{self, Shared};
+use crate::displays::{self, Displays, Screen, Shared};
 use crate::layouts::{Layout, Way};
 use crate::lists::{
-    APPS, COMMANDS, DEVICES, EFFECTS, ENVIRONMENT, LAYOUTS, LISTS, LOCKED, Listed, OVER, PLAIN,
-    REPEATED, SHORTCUTS, STARTUP, Told, WINDOWS, group_of, removed_words, sent_words, texts,
+    COMMANDS, DEVICES, EFFECTS, ENVIRONMENT, LAYOUTS, LISTS, LOCKED, Listed, OVER, PLAIN, REPEATED,
+    SHORTCUTS, START, STARTUP, Told, WINDOWS, group_of, removed_words, sent_words, texts,
 };
 use crate::motion::Curve;
+use crate::palette::Palette;
+use crate::particles::Falling;
 use crate::picker::{Format, SIZES, ZOOMS};
 use crate::portal::{self, Portal};
+use crate::presets;
 use crate::programs::Opener;
 use crate::registered::{self, Registered, spelled, title_of};
 use crate::rules;
 use crate::sample::{Sample, Wish};
 use crate::screenshot;
 use crate::state::State;
-use crate::style::{Look, Uses};
+use crate::style::{Look, Uses, windows_of};
 use crate::text;
 use crate::themes;
 use crate::titlebars;
 use serde_json::{Value, json};
 use smithay::reexports::calloop::channel::{self, Event, Sender};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -43,7 +46,7 @@ const SETTINGS: &str = "zestshell-settings";
 const WORKSPACES: &str = "workspaces.";
 const NAME: &str = "org.zest.Wm";
 const EXAMPLE: [u8; 3] = [0, 217, 251];
-const CAN_UNDO: [Told; 6] = [SHORTCUTS, APPS, rules::RULES, WINDOWS, EFFECTS, DEVICES];
+const CAN_UNDO: [Told; 6] = [SHORTCUTS, START, rules::RULES, WINDOWS, EFFECTS, DEVICES];
 const UNDONE_AFTER: Duration = Duration::from_secs(20);
 const LONGEST_RECORD: Duration = Duration::from_secs(15);
 const APPS_PATIENCE: Duration = Duration::from_millis(500);
@@ -51,7 +54,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const MOST_TRIES: u32 = 40;
 const PAUSE: Duration = Duration::from_millis(40);
 const MOST_PICTURES: usize = 48;
-const OF_THE_LOOK: [&str; 8] = [
+const OF_THE_LOOK: [&str; 10] = [
     "theme.",
     "bars.",
     "windows.",
@@ -59,6 +62,8 @@ const OF_THE_LOOK: [&str; 8] = [
     "glow.",
     "gradient.",
     "blur.",
+    "dim.",
+    "particles.",
     "panels.",
 ];
 
@@ -183,7 +188,7 @@ fn number(id: &str, label: &str, (own, usual): (i32, i32), range: (f64, f64, f64
 }
 
 fn windows(config: &Config) -> Page {
-    let (own, usual) = (&config.windows, config::Windows::default());
+    let [own, usual] = windows_of(config);
     let layout = vec![
         number(
             "windows.gap",
@@ -228,20 +233,6 @@ fn windows(config: &Config) -> Page {
             &own.inactive,
             &usual.inactive,
         ),
-        number(
-            "windows.opacity",
-            "Opacity with focus",
-            (own.opacity, usual.opacity),
-            range(OPACITIES, 1),
-        )
-        .unit("%"),
-        number(
-            "windows.inactive-opacity",
-            "Opacity without focus",
-            (own.inactive_opacity, usual.inactive_opacity),
-            range(OPACITIES, 1),
-        )
-        .unit("%"),
     ];
     let use_of = vec![
         Field::toggle(
@@ -268,7 +259,7 @@ fn windows(config: &Config) -> Page {
     ];
     let groups = vec![
         Group::new("Gaps", layout),
-        Group::new("Look", look).note("Windows in fullscreen have no border, corners or opacity."),
+        Group::new("Look", look).note("Windows in fullscreen have no border or corners."),
         Group::new("Colour gradient", gradient(config))
             .note("The border with focus goes from its own colour over the middle to the end."),
         Group::new("Use", use_of),
@@ -277,7 +268,7 @@ fn windows(config: &Config) -> Page {
     Page::new(WINDOWS.page, groups)
 }
 
-fn layouts(config: &Config) -> Page {
+fn layouts(config: &Config, screens: &[Screen]) -> Page {
     let (own, usual) = (&config.layout, config::Layouts::default());
     let modes = || Way::ALL.map(|(_, name, label)| Choice::new(name, label));
     let tiles = || Layout::ALL.map(|(_, name, label)| Choice::new(name, label));
@@ -297,7 +288,7 @@ fn layouts(config: &Config) -> Page {
             tiles().into(),
         ),
     ];
-    let spaces = (1..=9).map(|number| {
+    let spaces = (1..=10).map(|number| {
         let own = config.workspaces.get(&number.to_string());
         let own = own.map_or("", String::as_str);
         let both = tiles().into_iter().chain(modes().into_iter().skip(1));
@@ -315,7 +306,8 @@ fn layouts(config: &Config) -> Page {
             .note("What a workspace starts with. Shortcuts change it until the session ends."),
         Group::new("Layout of single workspaces", spaces.collect()),
     ];
-    Page::new("Workspaces", groups)
+    let split = config.displays.split(screens).into_iter();
+    Page::new("Workspaces", split.chain(groups).collect())
 }
 
 fn gradient(config: &Config) -> Vec<Field> {
@@ -362,6 +354,65 @@ fn glow(config: &Config) -> Vec<Field> {
         )
         .unit("%"),
         colour("glow.colour", "Colour", &own.colour, &usual.colour),
+    ]
+}
+
+fn opacity(config: &Config) -> Vec<Field> {
+    let (own, usual) = (&config.windows, config::Windows::default());
+    let (dim, plain) = (&config.dim, config::Dim::default());
+    vec![
+        number(
+            "windows.opacity",
+            "Opacity with focus",
+            (own.opacity, usual.opacity),
+            range(OPACITIES, 1),
+        )
+        .unit("%"),
+        number(
+            "windows.inactive-opacity",
+            "Opacity without focus",
+            (own.inactive_opacity, usual.inactive_opacity),
+            range(OPACITIES, 1),
+        )
+        .unit("%"),
+        Field::toggle(
+            "dim.enabled",
+            "Dim windows without focus",
+            dim.enabled,
+            plain.enabled,
+        ),
+        number(
+            "dim.strength",
+            "Strength of the dimming",
+            (dim.strength, plain.strength),
+            range(DIMS, 1),
+        )
+        .unit("%"),
+    ]
+}
+
+fn particles(config: &Config) -> Vec<Field> {
+    let (own, usual) = (&config.particles, config::Particles::default());
+    vec![
+        Field::toggle("particles.enabled", "Particles", own.enabled, usual.enabled)
+            .help("They fall from the sides and the bottom of the window with focus."),
+        Field::choice(
+            "particles.kind",
+            "Kind",
+            own.kind.name(),
+            usual.kind.name(),
+            Falling::ALL
+                .map(|(_, name, label)| Choice::new(name, label))
+                .into(),
+        ),
+        number(
+            "particles.amount",
+            "Amount",
+            (own.amount, usual.amount),
+            range(AMOUNTS, 5),
+        )
+        .help("About as many are in the air at once."),
+        colour("particles.colour", "Colour", &own.colour, &usual.colour),
     ]
 }
 
@@ -438,12 +489,14 @@ fn effects(config: &Config) -> Page {
     ];
     let groups = vec![
         Group::new("", vec![themes::preview(themes::EFFECTS)]),
+        Group::new("Opacity", opacity(config)).note("Windows in fullscreen are always opaque. A window rule can set the opacity of single windows."),
         Group::new("Shadows", shadows),
         Group::new("Glow", glow(config)),
         Group::new("Blur", blur),
+        Group::new("Particles", particles(config)).note("Particles need animations, and space beside or below the window. There are none in fullscreen."),
         group_of(PLAIN, config),
     ];
-    Page::new(EFFECTS.page, groups)
+    Page::new(EFFECTS.page, groups).under(themes::APPEARANCE)
 }
 
 fn animations(config: &Config) -> Page {
@@ -509,6 +562,13 @@ fn animations(config: &Config) -> Page {
             own.wobble,
             usual.wobble,
         ),
+        Field::toggle(
+            "animations.dodge",
+            "Windows make way for one that comes to the front",
+            own.dodge,
+            usual.dodge,
+        )
+        .help("In the mode Stacked. The windows that cover it slide aside and go back behind it."),
     ];
     Page::new(
         "Effects",
@@ -517,6 +577,7 @@ fn animations(config: &Config) -> Page {
             Group::new("Kinds of animations", kinds),
         ],
     )
+    .under(themes::APPEARANCE)
 }
 
 fn colour(id: &str, label: &str, value: &str, usual: &str) -> Field {
@@ -604,7 +665,7 @@ fn pointer(config: &Config) -> Page {
     Page::new(DEVICES.page, vec![Group::new("Mouse and touchpad", fields)])
 }
 
-fn apps(config: &Config) -> Page {
+fn startup(config: &Config) -> Page {
     let groups = vec![
         STARTUP
             .group("Start with the session", config)
@@ -613,7 +674,7 @@ fn apps(config: &Config) -> Page {
             .group("Environment variables", config)
             .note("Programs started from now on get these."),
     ];
-    listed(APPS.page, groups)
+    listed(START.page, groups)
 }
 
 fn picker(config: &Config) -> Page {
@@ -662,7 +723,7 @@ fn pages(
     let others = [
         shortcuts(config, registered),
         windows(config),
-        layouts(config),
+        layouts(config, &screens),
         themes::page(config),
         titlebars::page(config, &look),
         effects(config),
@@ -670,7 +731,11 @@ fn pages(
         keyboard(config),
         pointer(config),
     ];
-    let last = [apps(config), rules::page(config, open_apps), picker(config)];
+    let last = [
+        startup(config),
+        rules::page(config, open_apps),
+        picker(config),
+    ];
     let first = displays.into_iter().chain(others);
     let mut all = joined(first.chain(placed).chain(last).collect());
     let (uses, usual) = (look.uses(), themes::uses_of_the_theme(config));
@@ -680,15 +745,7 @@ fn pages(
             (field.value, field.usual) = (own.into(), usual.into());
         }
     }
-    let fields = all.iter_mut().flat_map(|page| &mut page.groups);
-    let fields = fields.flat_map(|group| &mut group.fields);
-    for field in fields.filter(|field| field.kind == Kind::Colour) {
-        for value in [&mut field.value, &mut field.usual] {
-            if let Some(text) = value.as_str() {
-                *value = look.palette.dyed(text).into();
-            }
-        }
-    }
+    dye(&mut all, &look.palette);
     all
 }
 
@@ -775,6 +832,68 @@ fn forget_old_pictures(folder: &Path) {
     }
 }
 
+fn is_of_the_theme(field: &Field) -> bool {
+    field.kind == Kind::Colour
+        || field.id.starts_with("bars.")
+        || ["windows.border", "windows.rounding"].contains(&&*field.id)
+}
+
+fn chooses_a_look(id: &str) -> bool {
+    id.starts_with("theme.") || id == titlebars::PRESET
+}
+
+fn dye(pages: &mut [Page], palette: &Palette) {
+    let groups = pages.iter_mut().flat_map(|page| &mut page.groups);
+    let fields = groups.flat_map(|group| &mut group.fields);
+    for field in fields.filter(|field| field.kind == Kind::Colour) {
+        for value in [&mut field.value, &mut field.usual] {
+            if let Some(text) = value.as_str() {
+                *value = palette.dyed(text).into();
+            }
+        }
+    }
+}
+
+fn of_the_look(config: &Config) -> [Changes; 2] {
+    let (look, _) = Look::of(config);
+    let mut pages = [
+        windows(config),
+        effects(config),
+        titlebars::page(config, &look),
+    ];
+    dye(&mut pages, &look.palette);
+    let fields = pages.iter().flat_map(Page::fields);
+    let own = fields.filter(|field| is_of_the_theme(field) && !field.drawn);
+    let (mut values, mut usual) = (Changes::new(), Changes::new());
+    for field in own {
+        values.insert(field.id.clone(), field.value.clone());
+        usual.insert(field.id.clone(), field.usual.clone());
+    }
+    values.append(&mut switches(look.uses()));
+    usual.append(&mut switches(themes::uses_of_the_theme(config)));
+    [values, usual]
+}
+
+fn switches(uses: Uses) -> Changes {
+    let own = uses.named().into_iter();
+    own.map(|(id, own)| (id.to_owned(), own.into())).collect()
+}
+
+fn of_the_look_in(text: &str) -> Result<[Changes; 2], String> {
+    Ok(of_the_look(&Config::read(text)?))
+}
+
+fn replaced(config: &Config, wanted: &Changes) -> Vec<Change> {
+    let preset = wanted.get(titlebars::PRESET).and_then(Value::as_str);
+    let is_new = |name: &&str| *name != presets::chosen(&config.bars);
+    let names = preset.filter(is_new).map(presets::replaced_by);
+    let names = names.into_iter().flatten();
+    names
+        .filter(|name| config.bars.contains_key(name))
+        .map(|name| (format!("bars.{name}"), None))
+        .collect()
+}
+
 fn drawn(sender: &Sender<Message>, wish: &Wish) -> Result<Value, String> {
     let ask = || {
         let (answer, answers) = mpsc::channel();
@@ -799,11 +918,11 @@ fn drawn(sender: &Sender<Message>, wish: &Wish) -> Result<Value, String> {
     screenshot::write(&sample.image, &draft)?;
     std::fs::rename(&draft, &picture).map_err(text)?;
     forget_old_pictures(&folder);
-    let values = wish.base.named().into_iter();
-    let values = values.map(|(id, own)| (id.to_owned(), own.into()));
+    let [values, usual] = wish.fields.clone();
     let drawn = Drawn {
         picture,
-        values: values.collect(),
+        values,
+        usual,
         problem: sample.problem,
     };
     serde_json::to_value(drawn).map_err(text)
@@ -848,20 +967,33 @@ impl Settings {
         let mut changes = draw.changes;
         changes.retain(|id, _| OF_THE_LOOK.iter().any(|start| id.starts_with(start)));
         if let Some(option) = &draw.option {
-            if draw.id != themes::NAME {
+            if ![themes::NAME, titlebars::PRESET].contains(&&*draw.id) {
                 return Err(format!("{} is not drawn", draw.id));
             }
-            changes.insert(themes::NAME.into(), option.as_str().into());
+            changes.insert(draw.id.clone(), option.as_str().into());
         }
-        let description = self.known(&[]);
-        let wanted = description.settled(changes)?;
+        let resets: BTreeSet<String> = changes
+            .iter()
+            .filter(|(id, value)| value.is_null() && !chooses_a_look(id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let wanted = self.known(&[]).settled(changes)?;
         let own = wanted.iter().map(|(id, value)| {
-            let is_effect = Uses::NAMES.contains(&id.as_str());
-            (id.clone(), written(value).filter(|_| !is_effect))
+            let is_usual = Uses::NAMES.contains(&&**id) || resets.contains(id);
+            (id.clone(), written(value).filter(|_| !is_usual))
         });
+        let (of_the_look, own): (Vec<Change>, Vec<Change>) =
+            own.partition(|(id, _)| chooses_a_look(id));
         let before = config::written(&self.file).map_err(text)?;
-        let after = config::changed(&before, &own.collect::<Vec<Change>>())?;
-        let base = Look::of(&Config::read(&after)?).0.uses();
+        let replaced = replaced(&Config::read(&before)?, &wanted);
+        let before = config::changed(&before, &[replaced, of_the_look].concat())?;
+        let fields = if draw.option.is_none() {
+            of_the_look_in(&before)?
+        } else {
+            let look = Look::of(&Config::read(&before)?).0;
+            [switches(look.uses()), Changes::new()]
+        };
+        let after = config::changed(&before, &own)?;
         let config = Config::read(&with_effects(&after, &wanted)?)?;
         let mut titles = draw.titles.into_iter();
         Ok(Wish {
@@ -869,8 +1001,9 @@ impl Settings {
             size: (draw.width, draw.height).into(),
             scale: draw.scale,
             is_small: draw.option.is_some(),
+            is_of_bars: draw.id.starts_with("bars."),
             titles: std::array::from_fn(|_| titles.next().unwrap_or_default()),
-            base,
+            fields,
         })
     }
 
@@ -1000,6 +1133,8 @@ impl Provider for Settings {
 
     fn apply(&mut self, changes: Changes) -> Result<(), String> {
         let description = self.describe();
+        let is_reset = |(id, value): (&String, &Value)| value.is_null().then(|| id.clone());
+        let resets: BTreeSet<String> = changes.iter().filter_map(is_reset).collect();
         let mut wanted = description.settled(changes)?;
         let (mut added, told) = self.sent(&mut wanted)?;
         for (id, value) in &wanted {
@@ -1010,10 +1145,22 @@ impl Provider for Settings {
             }
         }
         let now = self.load()?.displays;
+        let before = config::written(&self.file).map_err(text)?;
+        let replaced = replaced(&Config::read(&before)?, &wanted);
+        let mut usual = Changes::new();
+        if wanted.keys().any(|id| chooses_a_look(id)) {
+            let looks = wanted.iter().filter(|(id, _)| chooses_a_look(id));
+            let looks: Vec<Change> = looks.map(|(id, own)| (id.clone(), written(own))).collect();
+            let text = config::changed(&before, &looks)?;
+            [_, usual] = of_the_look_in(&text)?;
+        }
         let changes = wanted.iter().map(|(id, value)| {
-            let is_usual = description
-                .field(id)
-                .is_some_and(|field| is_same(&field.usual, value));
+            let known = description.field(id).map(|field| &field.usual);
+            let known = usual.get(id).or(known);
+            let is_usual = match usual.get(id) {
+                Some(_) if resets.contains(id) => true,
+                _ => known.is_some_and(|known| is_same(known, value)),
+            };
             let value = if displays::is_own(id) {
                 now.written(id, value)
             } else {
@@ -1026,10 +1173,12 @@ impl Provider for Settings {
             let value = value.filter(|_| is_kept || !is_usual);
             (id.clone(), value.filter(|_| !Uses::NAMES.contains(&&**id)))
         });
-        let (risky, mut changes): (Vec<Change>, Vec<Change>) =
+        let changes = changes.filter(|(id, _)| !Displays::is_split(id));
+        let (risky, own): (Vec<Change>, Vec<Change>) =
             changes.partition(|(id, _)| displays::is_risky(id));
+        let split = now.resplit(&self.displays.screens(), &wanted);
+        let mut changes = [replaced, own, split].concat();
         changes.append(&mut added);
-        let before = config::written(&self.file).map_err(text)?;
         let after = with_effects(&config::changed(&before, &changes)?, &wanted)?;
         let trial = [self.displays.trial(), risky.clone()].concat();
         let kept = Config::read(&after)?.displays;
@@ -1273,14 +1422,156 @@ mod tests {
         let wish = settings.wish(draw(changes, Some("flat"))).unwrap();
         assert_eq!(wish.config.theme.name, "flat");
         assert!(wish.config.glow.enabled && wish.is_small);
-        assert!(!wish.base.glow && wish.base.shadows);
         assert_eq!(Look::of(&wish.config).0.bars.height, 40);
         assert_eq!(wish.titles[..2], ["One", ""]);
+        assert!(!wish.is_of_bars && wish.fields[1].is_empty());
+        assert_eq!(wish.fields[0].len(), Uses::NAMES.len());
         assert!(!settings.wish(draw(json!({}), None)).unwrap().is_small);
         let wrong = json!({"glow.enabled": 5});
         assert!(settings.wish(draw(wrong, None)).is_err());
         assert!(settings.wish(draw(json!({}), Some("no-such"))).is_err());
         assert!(!settings.file.exists());
+    }
+
+    fn draw(id: &str, changes: Value, option: Option<&str>) -> Draw {
+        Draw {
+            id: id.into(),
+            option: option.map(str::to_owned),
+            width: 300.0,
+            height: 200.0,
+            scale: 1.0,
+            changes: serde_json::from_value(changes).unwrap(),
+            titles: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_fields_follow_a_preset_that_is_not_applied() {
+        let folder = Folder::new("follow");
+        let mut settings = folder.settings();
+        let changes = json!({"bars.line": 4, "bars.left": ["close"]});
+        apply(&mut settings, changes).unwrap();
+        let changes = json!({"bars.preset": "neon", "bars.button-size": 30, "glow.enabled": true});
+        let wish = settings.wish(draw("bars.preview", changes, None)).unwrap();
+        assert!(wish.is_of_bars && !wish.is_small);
+        let [values, usual] = &wish.fields;
+        for (id, value, plain) in [
+            ("bars.line", json!(2.0), json!(2.0)),
+            ("bars.left", json!(["close"]), json!(["icon"])),
+            ("bars.button-size", json!(22.0), json!(22.0)),
+            ("bars.gradient", json!("down"), json!("down")),
+        ] {
+            assert_eq!((&values[id], &usual[id]), (&value, &plain), "{id}");
+        }
+        assert_eq!(
+            (&values["glow.enabled"], &usual["glow.enabled"]),
+            (&json!(false), &json!(false))
+        );
+        assert!(!values.contains_key("bars.preset") && !values.contains_key("bars.preview"));
+        let own = Look::of(&wish.config).0.bars;
+        assert_eq!((own.line, own.button_size, &*own.left), (2, 30, "close"));
+        let changes = json!({"bars.button-size": 30});
+        let card = settings
+            .wish(draw("bars.preset", changes, Some("dots")))
+            .unwrap();
+        let own = Look::of(&card.config).0.bars;
+        assert_eq!(
+            (own.line, own.button_size, &*own.left),
+            (4, 30, "close, aside, maximise")
+        );
+        let changes = json!({"theme.name": "nord", "theme.dynamic": false});
+        let wish = settings.wish(draw("theme.preview", changes, None)).unwrap();
+        let [values, usual] = &wish.fields;
+        assert_eq!(
+            (&values["windows.border"], &usual["windows.rounding"]),
+            (&json!(1.0), &json!(5.0))
+        );
+        assert_eq!(values["windows.active"], json!("#88c0d0"));
+        assert_eq!(values["shadow.colour"], usual["shadow.colour"]);
+        assert!(
+            settings
+                .wish(draw("bars.preset", json!({}), Some("pink")))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_preset_replaces_only_what_it_sets() {
+        let folder = Folder::new("preset");
+        let mut settings = folder.settings();
+        let file = |settings: &Settings| fs::read_to_string(&settings.file).unwrap();
+        let changes = json!({"bars.line": 4, "bars.left": ["close"], "bars.wheel": "maximise"});
+        apply(&mut settings, changes).unwrap();
+        let changes = json!({"bars.preset": "neon", "bars.close": "#112233", "bars.opacity": null});
+        apply(&mut settings, changes).unwrap();
+        let written = file(&settings);
+        for line in [
+            "preset = \"neon\"",
+            "left = \"close\"",
+            "wheel = \"maximise\"",
+            "close = \"#112233\"",
+        ] {
+            assert!(written.contains(line), "{line}: {written}");
+        }
+        assert!(
+            !written.contains("line") && !written.contains("opacity"),
+            "{written}"
+        );
+        assert_eq!(value(&mut settings, "bars.line"), json!(2.0));
+        apply(
+            &mut settings,
+            json!({"bars.preset": "dots", "bars.line": 0}),
+        )
+        .unwrap();
+        let written = file(&settings);
+        assert!(
+            !written.contains("left") && !written.contains("line"),
+            "{written}"
+        );
+        apply(
+            &mut settings,
+            json!({"bars.preset": null, "bars.close": "#445566"}),
+        )
+        .unwrap();
+        let written = file(&settings);
+        assert!(
+            !written.contains("preset") && written.contains("#445566"),
+            "{written}"
+        );
+        apply(
+            &mut settings,
+            json!({"bars.close": null, "bars.wheel": null}),
+        )
+        .unwrap();
+        assert_eq!(file(&settings).trim(), "");
+    }
+
+    #[test]
+    fn the_shape_of_a_theme_is_usual_for_windows() {
+        let folder = Folder::new("shape");
+        let mut settings = folder.settings();
+        let changes = json!({"theme.name": "gruvbox", "windows.rounding": 10, "windows.border": 3});
+        apply(&mut settings, changes).unwrap();
+        let written = fs::read_to_string(&settings.file).unwrap();
+        assert!(
+            written.contains("rounding = 10") && !written.contains("border"),
+            "{written}"
+        );
+        let field = |settings: &mut Settings, id: &str| {
+            let field = settings.describe().field(id).unwrap().clone();
+            (field.value, field.usual)
+        };
+        assert_eq!(
+            field(&mut settings, "windows.rounding"),
+            (json!(10.0), json!(0.0))
+        );
+        assert_eq!(
+            field(&mut settings, "windows.border"),
+            (json!(3.0), json!(3.0))
+        );
+        apply(&mut settings, json!({"windows.rounding": 0})).unwrap();
+        let written = fs::read_to_string(&settings.file).unwrap();
+        assert_eq!(written.trim(), "[theme]\nname = \"gruvbox\"");
     }
 
     #[test]
@@ -1395,7 +1686,7 @@ mod tests {
             can(&mut settings),
             [false, true, false, false, false, false]
         );
-        settings.run("undo.apps").unwrap();
+        settings.run("undo.startup").unwrap();
         assert_eq!(file(&settings).trim(), "");
         assert_eq!(can(&mut settings), [false; 6]);
         config::save(&settings.file, &before).unwrap();
@@ -1755,11 +2046,11 @@ mod tests {
             "Shortcuts",
             "Windows",
             "Workspaces",
-            "Appearance",
+            "Theme",
             "Title bars",
             "Effects",
             "Keyboard and mouse",
-            "Apps",
+            "Apps & startup",
             "Window rules",
             "Screenshots",
         ];

@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::css::{Mood, Tree};
-use crate::dress::{Dress, Facts, Row, panel_in};
+use crate::dress::{Dress, Facts, Over, Row, panel_in};
 use crate::lens::Image;
 use crate::looks::{Ghost, Ids, Left, Origin, Spot};
 use crate::monitors::Monitor;
@@ -8,7 +8,7 @@ use crate::motion::Moving;
 use crate::palette::Dye;
 use crate::render::photograph;
 use crate::state::State;
-use crate::style::{Look, SAMPLE, Uses};
+use crate::style::{Button, Look, SAMPLE};
 use crate::text;
 use crate::titles::{Search, changes};
 use smithay::backend::allocator::Fourcc;
@@ -17,6 +17,7 @@ use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size};
 use smithay::wayland::shell::wlr_layer::Layer;
 use std::mem;
+use zestshell_settings_protocol::Changes;
 
 const SMALL: f64 = 0.62;
 const WIDE: f64 = 0.62;
@@ -34,6 +35,10 @@ const DOT: f64 = 8.0;
 const DOTS: u32 = 4;
 const ICONS: [&str; 2] = ["zestfiles", "zestterm"];
 const MOST_PIXELS: i32 = 4096;
+const BESIDE: f64 = 14.0;
+const ROOM_FOR_BARS: f64 = 620.0;
+const LARGEST: f64 = 1.6;
+const BARS_ON_CARD: f64 = 0.85;
 
 #[derive(Clone)]
 pub(crate) struct Wish {
@@ -41,8 +46,9 @@ pub(crate) struct Wish {
     pub size: Size<f64, Logical>,
     pub scale: f64,
     pub is_small: bool,
+    pub is_of_bars: bool,
     pub titles: [String; 4],
-    pub base: Uses,
+    pub fields: [Changes; 2],
 }
 
 pub(crate) struct Sample {
@@ -62,6 +68,29 @@ struct Kind {
     is_focused: bool,
     way: Mood,
     has_tabs: bool,
+    over: Option<Button>,
+    title: usize,
+}
+
+impl Kind {
+    fn stacked(place: Spot, is_focused: bool) -> Self {
+        Self {
+            place,
+            is_focused,
+            way: Mood::Stacked,
+            has_tabs: false,
+            over: None,
+            title: usize::from(!is_focused),
+        }
+    }
+
+    fn tabbed(place: Spot, is_focused: bool) -> Self {
+        Self {
+            way: Mood::Tabbed,
+            has_tabs: true,
+            ..Self::stacked(place, is_focused)
+        }
+    }
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -164,25 +193,46 @@ fn kinds(size: Size<f64, Logical>, top: f64, share: f64) -> Vec<Kind> {
     let high = size.h - top - EDGE;
     let step = (high * 0.2).min(44.0);
     let wide = (room - 2.0 * EDGE) * share;
-    let stacked = |is_focused: bool, x: f64, y: f64| Kind {
-        place: spot(x, y, wide, high - step),
-        is_focused,
-        way: Mood::Stacked,
-        has_tabs: false,
-    };
+    let stacked =
+        |is_focused: bool, x: f64, y: f64| Kind::stacked(spot(x, y, wide, high - step), is_focused);
     let mut all = vec![
         stacked(true, room - EDGE - wide, top + step),
         stacked(false, EDGE, top),
     ];
     if has_tile {
-        all.push(Kind {
-            place: spot(room + EDGE, top, size.w - room - 2.0 * EDGE, high),
-            is_focused: false,
-            way: Mood::Tabbed,
-            has_tabs: true,
-        });
+        let place = spot(room + EDGE, top, size.w - room - 2.0 * EDGE, high);
+        all.push(Kind::tabbed(place, false));
     }
     all
+}
+
+fn bars(size: Size<f64, Logical>, is_small: bool) -> Vec<Kind> {
+    let columns = if is_small { 1.0 } else { 2.0 };
+    let wide = (size.w - (columns + 1.0) * BESIDE) / columns;
+    let high = (size.h - 3.0 * BESIDE) / 2.0;
+    let place = |column: f64, row: f64| {
+        let (x, y) = (
+            BESIDE + column * (wide + BESIDE),
+            BESIDE + row * (high + BESIDE),
+        );
+        spot(x, y, wide, high)
+    };
+    if is_small {
+        return vec![
+            Kind::stacked(place(0.0, 0.0), true),
+            Kind::stacked(place(0.0, 1.0), false),
+        ];
+    }
+    vec![
+        Kind::stacked(place(0.0, 0.0), true),
+        Kind::stacked(place(1.0, 0.0), false),
+        Kind {
+            over: Some(Button::Close),
+            title: 2,
+            ..Kind::stacked(place(0.0, 1.0), true)
+        },
+        Kind::tabbed(place(1.0, 1.0), true),
+    ]
 }
 
 impl State {
@@ -198,11 +248,12 @@ impl State {
             title: wish.titles[at].clone(),
             app: ICONS[at % 2].into(),
             icon: ICONS[at % 2].into(),
-            is_shown: at % 2 == usize::from(!kind.is_focused),
+            is_shown: !kind.has_tabs || at % 2 == usize::from(!kind.is_focused),
         };
-        let rows = match (kind.has_tabs, kind.is_focused) {
-            (true, _) => vec![row(2), row(3)],
-            (false, is_focused) => vec![row(usize::from(!is_focused))],
+        let rows = if kind.has_tabs {
+            vec![row(2), row(3)]
+        } else {
+            vec![row(kind.title)]
         };
         let mut facts = Facts {
             monitor: monitor.name.to_string(),
@@ -213,6 +264,7 @@ impl State {
             rows,
             has_bar: !kind.has_tabs || self.look.bars.tabs,
             has_buttons: !kind.has_tabs,
+            over: kind.over.map(Over::Button),
             ..Facts::default()
         };
         facts.moods.extend(kind.is_focused.then_some(Mood::Focus));
@@ -262,26 +314,35 @@ impl State {
         let whole = wish.size.to_physical(wish.scale).to_i32_round();
         let size = wish.size;
         let mut samples = Vec::new();
-        let (top, share) = if wish.is_small {
-            (EDGE, WIDE_ON_CARD)
+        let windows = if wish.is_of_bars {
+            bars(size, wish.is_small)
         } else {
             let wide = Size::from((size.w, PANEL));
             samples.push(self.sample_panel(renderer, monitor, wide, wish.scale)?);
-            (PANEL + EDGE * 0.75, WIDE)
+            let share = if wish.is_small { WIDE_ON_CARD } else { WIDE };
+            kinds(size, PANEL + EDGE * 0.75, share)
         };
-        for kind in kinds(size, top, share) {
+        let has_particles = self.config.particles.enabled && !wish.is_of_bars && !wish.is_small;
+        let focused = windows.iter().position(|kind| kind.is_focused);
+        let focused = focused.filter(|_| has_particles);
+        let focused = focused.map(|at| at + samples.len());
+        for kind in windows {
             samples.push(self.sample_window(renderer, monitor, &kind, wish)?);
         }
-        let elements = self.draw_samples(renderer, monitor, &samples, size, wish.scale);
+        let elements = self.draw_samples(renderer, monitor, &samples, focused, size, wish.scale);
         let ground = self.look.ground;
         photograph(renderer, &elements, ground, whole, wish.scale).map(|(image, _)| image)
     }
 
     pub(crate) fn draw_sample(&mut self, mut wish: Wish) -> Result<Sample, String> {
-        if wish.is_small {
-            wish.size = wish.size.upscale(1.0 / SMALL);
-            wish.scale *= SMALL;
-        }
+        let larger = match (wish.is_of_bars, wish.is_small) {
+            (true, true) => BARS_ON_CARD,
+            (true, false) => (wish.size.w / ROOM_FOR_BARS).clamp(1.0, LARGEST),
+            (false, true) => SMALL,
+            (false, false) => 1.0,
+        };
+        wish.size = wish.size.upscale(1.0 / larger);
+        wish.scale *= larger;
         let whole = wish.size.to_physical(wish.scale);
         let fits = |side: f64| (1.0..=f64::from(MOST_PIXELS)).contains(&side);
         if !(fits(whole.w) && fits(whole.h)) {
@@ -327,6 +388,25 @@ mod tests {
                     .iter()
                     .all(|tile| !tile.place.overlaps(all[0].place))
             );
+        }
+    }
+
+    #[test]
+    fn title_bars_are_beside_each_other() {
+        for (size, is_small, count) in [
+            ((620.0, 156.0), false, 4),
+            ((900.0, 250.0), false, 4),
+            ((300.0, 170.0), true, 2),
+        ] {
+            let size = Size::from(size);
+            let all = bars(size, is_small);
+            assert_eq!(all.len(), count);
+            for (at, kind) in all.iter().enumerate() {
+                assert!(Spot::from_size(size).contains_rect(kind.place), "{size:?}");
+                let mut others = all[at + 1..].iter();
+                assert!(others.all(|other| !other.place.overlaps(kind.place)));
+            }
+            assert!(all[0].is_focused && !all[1].is_focused);
         }
     }
 

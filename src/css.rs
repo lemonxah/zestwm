@@ -7,7 +7,7 @@ mod values;
 
 pub use selectors::{Kind, Mood, Node, Tree};
 pub use styles::{Animation, Case, Cast, Content, Layer, MOST_SHADOWS, Shift, Side, Style};
-pub use usual::usual;
+pub use usual::{section, usual};
 pub use values::{Gradient, Size, Timing, Tint, at_stops, faded};
 
 use crate::palette::Palette;
@@ -140,7 +140,18 @@ impl Loader {
 }
 
 impl Sheet {
+    #[cfg(test)]
     pub fn new(usual: &str, files: &[PathBuf], is_light: bool, off: Off) -> Self {
+        Self::layered(usual, files, &[], is_light, off)
+    }
+
+    pub fn layered(
+        usual: &str,
+        files: &[PathBuf],
+        sections: &[String],
+        is_light: bool,
+        off: Off,
+    ) -> Self {
         let mut loader = Loader {
             is_light,
             ..Loader::default()
@@ -149,6 +160,10 @@ impl Sheet {
         loader.take(usual, "settings", Path::new("/"), 0, 0);
         for (at, file) in files.iter().enumerate() {
             loader.read(file, at + 1, 0);
+        }
+        for (at, text) in sections.iter().enumerate() {
+            let layer = files.len() + at + 1;
+            loader.take(text, "title bars", Path::new("/"), layer, 0);
         }
         let Loader {
             mut rules,

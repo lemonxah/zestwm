@@ -1,0 +1,61 @@
+name = "Gruvbox"
+about = "Warm colours without corners, with a line below the bar."
+
+[windows]
+border = 3
+rounding = 0
+active = "accent"
+inactive = "border"
+
+[bars]
+height = 26
+title = "left"
+bold = true
+active = "surface-raised"
+active-end = "surface-raised"
+inactive = "background"
+inactive-end = "background"
+gradient = "none"
+opacity = 100
+inactive-opacity = 100
+blur = false
+shine = 0
+text-shadow = 0
+line = 2
+line-colour = "accent"
+button-shape = "full"
+button-size = 32
+button-space = 0
+margin = 0
+
+[colours]
+background = "#282828"
+surface = "#32302f"
+surface-raised = "#3c3836"
+text = "#ebdbb2"
+text-muted = "#c9b99a"
+accent = "#fabd2f"
+accent-second = "#8ec07c"
+accent-text = "#282828"
+border = "#665c54"
+success = "#b8bb26"
+warning = "#fe8019"
+danger = "#fb7a68"
+
+[light]
+background = "#fbf1c7"
+surface = "#f2e5bc"
+surface-raised = "#ebdbb2"
+text = "#3c3836"
+text-muted = "#5a5048"
+accent = "#8a4a05"
+accent-second = "#356b4b"
+accent-text = "#ffffff"
+border = "#bdae93"
+success = "#5b5608"
+warning = "#8a4a05"
+danger = "#9d0006"
+
+[shell]
+bar = "flat"
+notifications = "outline"

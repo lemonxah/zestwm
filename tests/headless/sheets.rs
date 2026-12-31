@@ -1,8 +1,10 @@
 use crate::dressing::{shows, start};
 use crate::session::{Session, until};
-use crate::{ORANGE, TEAL};
+use crate::{ORANGE, PLAIN, TEAL};
 use serde_json::{Value, json};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 
 const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 255, 0];
@@ -234,4 +236,47 @@ fn the_stylesheet_and_the_elements_are_told() {
     ] {
         assert!(told.contains(part), "{part}: {told}");
     }
+}
+
+#[test]
+fn the_theme_and_its_changes_are_told() {
+    let Some(session) = Session::start(&["800x600"], PLAIN) else {
+        return;
+    };
+    let told = session.ask("theme");
+    assert_eq!(
+        (&told["name"], &told["dynamic"]),
+        (&json!("glass"), &json!(true))
+    );
+    let socket = format!("zestwm/{}.sock", session.display);
+    let mut stream = UnixStream::connect(session.folder.join(socket)).unwrap();
+    writeln!(stream, "[\"events\"]").unwrap();
+    let mut lines = BufReader::new(stream).lines();
+    let mut next = || {
+        let mut lines = lines
+            .by_ref()
+            .map(|line| -> Value { serde_json::from_str(&line.unwrap()).unwrap() });
+        lines.find(|line| line["event"] == "theme").unwrap()
+    };
+    session.ask("keyword theme.name nord");
+    assert_eq!(next(), json!({"event": "theme", "name": "nord"}));
+    session.ask("keyword theme.dynamic false");
+    assert_eq!(next()["name"], "nord");
+    let told = session.ask("theme");
+    assert_eq!(told["dynamic"], json!(false));
+    assert_eq!(told["colours"].as_object().unwrap().len(), 12);
+    let theme = "name = \"Own\"\n[shell]\nbar = \"neon\"\n";
+    write(&session, "zestwm/themes/own/theme.toml", theme);
+    session.ask("keyword theme.name own");
+    assert_eq!(next()["name"], "own");
+    let told = session.ask("theme");
+    assert_eq!(told["colours"], Value::Null);
+    assert_eq!(told["shell"], json!({"bar": "neon", "notifications": null}));
+    write(
+        &session,
+        "zestwm/themes/own/theme.toml",
+        &theme.replace("neon", "flat"),
+    );
+    assert_eq!(next()["name"], "own");
+    assert_eq!(session.ask("theme")["shell"]["bar"], "flat");
 }

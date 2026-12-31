@@ -35,9 +35,9 @@ pub(crate) const SHORTCUTS: Told = Told {
     page: "Shortcuts",
     undo: "undo.shortcuts",
 };
-pub(crate) const APPS: Told = Told {
-    page: "Apps",
-    undo: "undo.apps",
+pub(crate) const START: Told = Told {
+    page: "Apps & startup",
+    undo: "undo.startup",
 };
 
 pub(crate) const EFFECTS: Told = Told {
@@ -219,7 +219,7 @@ pub(crate) const COMMANDS: Listed = Listed {
 pub(crate) const STARTUP: Listed = Listed {
     table: "startup.",
     new: "new.program",
-    told: APPS,
+    told: START,
     sign: "rocket",
     add: "Add a program",
     about: "It starts with the next session.",
@@ -233,7 +233,7 @@ pub(crate) const STARTUP: Listed = Listed {
 pub(crate) const ENVIRONMENT: Listed = Listed {
     table: "environment.",
     new: "new.variable",
-    told: APPS,
+    told: START,
     sign: "hash",
     add: "Add a variable",
     about: "Programs started from now on get it.",

@@ -1,0 +1,60 @@
+name = "Rosé Pine"
+about = "Muted rose and violet, with blurred bars and large corners."
+
+[windows]
+border = 2
+rounding = 16
+active = "accent"
+inactive = "surface-raised"
+
+[bars]
+height = 34
+active = "accent 24% surface"
+active-end = "accent-second 18% surface"
+inactive = "surface"
+inactive-end = "surface"
+gradient = "down"
+opacity = 70
+inactive-opacity = 60
+blur = true
+shine = 0
+text-shadow = 30
+button-size = 18
+button-space = 8
+margin = 10
+button-sign = "hover"
+button-plate = "always"
+button-opacity = 26
+close = ""
+
+[colours]
+background = "#191724"
+surface = "#211f30"
+surface-raised = "#2a273f"
+text = "#e0def4"
+text-muted = "#b1adc9"
+accent = "#c4a7e7"
+accent-second = "#ebbcba"
+accent-text = "#191724"
+border = "#44415a"
+success = "#9ccfd8"
+warning = "#f6c177"
+danger = "#f08ca8"
+
+[light]
+background = "#faf4ed"
+surface = "#f4ebe3"
+surface-raised = "#ebe0d8"
+text = "#4a4567"
+text-muted = "#625d7d"
+accent = "#74589a"
+accent-second = "#a14a54"
+accent-text = "#ffffff"
+border = "#cecacd"
+success = "#286983"
+warning = "#87520a"
+danger = "#a04a68"
+
+[shell]
+bar = "glass"
+notifications = "round"

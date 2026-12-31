@@ -117,6 +117,7 @@ pub struct Style {
     pub glow: Vec<Cast>,
     pub glow_falloffs: Vec<f64>,
     pub opacity: f64,
+    pub dim: f64,
     pub blur: Option<Amount>,
     pub is_blur_firm: bool,
     pub content: Content,
@@ -257,6 +258,7 @@ const PROPERTIES: &[(&str, &[Kind])] = &[
     ("glow", FRAMED),
     ("glow-falloff", FRAMED),
     ("opacity", SEEN),
+    ("dim", &[Kind::Window]),
     (
         "backdrop-filter",
         &[Kind::Window, Kind::Titlebar, Kind::Panel],
@@ -344,6 +346,7 @@ impl Default for Style {
             glow: Vec::new(),
             glow_falloffs: vec![3.0],
             opacity: 1.0,
+            dim: 0.0,
             blur: None,
             is_blur_firm: false,
             content: Content::Usual,
@@ -789,6 +792,7 @@ impl Style {
             "glow" => self.glow = from.glow.clone(),
             "glow-falloff" => self.glow_falloffs = from.glow_falloffs.clone(),
             "opacity" => self.opacity = from.opacity,
+            "dim" => self.dim = from.dim,
             "backdrop-filter" => self.blur = from.blur,
             "content" => self.content = from.content.clone(),
             "sign-size" => self.sign_size = from.sign_size,
@@ -953,6 +957,12 @@ impl Style {
                 }
             }
             "opacity" => self.opacity = part(one(all)?)?.clamp(0.0, 1.0),
+            "dim" => {
+                self.dim = match word.as_str() {
+                    "none" => 0.0,
+                    _ => part(one(all)?)?.clamp(0.0, 1.0),
+                }
+            }
             "backdrop-filter" => {
                 self.blur = blurred(all)?;
                 self.is_blur_firm = around.is_firm;
@@ -1164,6 +1174,7 @@ impl Style {
         own.colour = mix(self.colour, to.colour, part);
         own.ground = mix(self.ground, to.ground, part);
         own.opacity = number(self.opacity, to.opacity).clamp(0.0, 1.0);
+        own.dim = number(self.dim, to.dim).clamp(0.0, 1.0);
         for (side, from) in own.border.iter_mut().zip(self.border) {
             side.colour = mix(from.colour, side.colour, part);
         }

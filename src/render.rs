@@ -1,6 +1,6 @@
 use crate::blur::Amount;
 use crate::colour::lights_of;
-use crate::css::Style;
+use crate::css::{Style, Tint};
 use crate::dress::{Dresser, Titled, hole_in, thrown};
 use crate::effects::{
     Cloth, Effects, Haze, Inner, Light, Place, Ramp, Shade, Shaded, Shape, Shaped, Snapshot, Strip,
@@ -10,6 +10,8 @@ use crate::hdr::{Glow, Sheet};
 use crate::lens::Image;
 use crate::looks::{Ghost, Ids, Origin, Spot, Stance, is_see_through, shifted};
 use crate::monitors::Monitor;
+use crate::palette::dye;
+use crate::particles::{Source, Specks};
 use crate::picker::Drawn;
 use crate::state::State;
 use crate::text;
@@ -43,6 +45,7 @@ pub const BACKGROUND: [f32; 4] = [0.02, 0.063, 0.075, 1.0];
 const COVER: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const CLOTH_SPARE: i32 = 12;
 const CLEAR: [f32; 4] = [0.0; 4];
+const DARK: Tint = [0, 0, 0, 255];
 const HAZE_IN_WINDOWS: f32 = 0.06;
 const SQUARE: [f64; 4] = [0.0; 4];
 const HAZE_IN_PANELS: f32 = 0.2;
@@ -60,6 +63,7 @@ smithay::backend::renderer::element::render_elements! {
     Snapshot=Snapshot,
     Strip=Strip,
     Cloth=Cloth,
+    Specks=Specks,
     Sheet=Sheet,
 }
 
@@ -330,6 +334,7 @@ struct Frame<'a> {
 struct Framed {
     hole: Rectangle<i32, Physical>,
     corners: [f64; 4],
+    dim: Option<Element>,
     border: Option<Element>,
     shadows: Vec<Element>,
 }
@@ -587,9 +592,20 @@ impl State {
             is_seen.then(|| element(id, shade, alpha)).flatten()
         });
         let shadows = shadows.collect();
+        let dim = brush.effects.clone().filter(|_| style.dim * alpha > 0.0);
+        let dim = dim.map(|effects| {
+            Element::from(Shaded {
+                effects,
+                id: frame.ids.dim.clone(),
+                shade: Shade::Slope(Ramp::flat(DARK)),
+                shape: whole,
+                alpha: short(style.dim * alpha),
+            })
+        });
         Framed {
             hole,
             corners: inner,
+            dim,
             border: (border > 0.0 && !ramp.is_clear())
                 .then(|| element(&frame.ids.border, Shade::Ring(own, ramp), frame.alpha))
                 .flatten(),
@@ -790,6 +806,7 @@ impl State {
             presence: Self::presence(brush, alpha),
         };
         let mut elements = self.draw_marks(brush, pane, place, alpha * part);
+        elements.extend(framed.dim);
         if bar.is_some() {
             elements.extend(self.draw_bar(renderer, brush, above, &titled));
         }
@@ -923,7 +940,8 @@ impl State {
             presence: Self::presence(brush, alpha),
         };
         let bar = has_bar.then(|| self.draw_bar(renderer, brush, above, &titled));
-        let mut elements: Vec<Element> = bar.flatten().into_iter().collect();
+        let mut elements: Vec<Element> = framed.dim.into_iter().collect();
+        elements.extend(bar.flatten());
         elements.push(snapshot(below, shape, haze, own * alpha));
         elements.extend(framed.border);
         (elements, framed.shadows)
@@ -1027,11 +1045,30 @@ impl State {
         elements
     }
 
+    fn sample_specks(
+        &self,
+        brush: &Brush,
+        monitor: &Monitor,
+        frame: Spot,
+        size: Size<f64, Logical>,
+    ) -> Option<Specks> {
+        let own = &self.config.particles;
+        let source = Source {
+            frame,
+            room: Spot::from_size(size),
+            on: monitor.name.clone(),
+            space: monitor.space,
+        };
+        let make = (own.kind, own.amount, dye(&own.colour)?);
+        Specks::settled(brush.effects.as_ref()?, &source, make, brush.view.scale)
+    }
+
     pub(crate) fn draw_samples(
         &self,
         renderer: &mut GlesRenderer,
         monitor: &Monitor,
         samples: &[Ghost],
+        focused: Option<usize>,
         size: Size<f64, Logical>,
         scale: f64,
     ) -> Vec<Element> {
@@ -1046,9 +1083,13 @@ impl State {
         };
         let stance = Stance::still(monitor.space);
         let mut elements = Vec::new();
-        for sample in samples {
+        for (at, sample) in samples.iter().enumerate() {
             let (own, shadows) = self.draw_ghost(renderer, &brush, sample, stance);
             elements.extend(own);
+            if focused == Some(at) {
+                let specks = self.sample_specks(&brush, monitor, sample.place, size);
+                elements.extend(specks.map(Element::from));
+            }
             elements.extend(shadows);
         }
         let whole = monitor.area.size.to_f64();
@@ -1105,14 +1146,18 @@ impl State {
     ) -> Layers {
         let mut layers = Layers::default();
         self.draw_ghosts(renderer, brush, monitor, stances, &mut layers);
+        let mut specks = self
+            .specks_on(brush.effects.as_ref(), monitor)
+            .filter(|_| stances.len() == 1 && !is_covered);
+        let panes = self.drawn_order();
         let is_floating = |pane: &&Pane| !pane.is_tiled() && !pane.is_fullscreen;
         let is_above = |pane: &&Pane| self.is_above_tiles(pane);
-        let lifted = self
-            .panes
+        let lifted = panes
             .iter()
+            .copied()
             .filter(|pane| is_above(pane) && !is_floating(pane));
-        let floating = self.panes.iter().rev().filter(is_floating);
-        let others = self.panes.iter().filter(|pane| !is_above(pane));
+        let floating = panes.iter().rev().copied().filter(is_floating);
+        let others = panes.iter().copied().filter(|pane| !is_above(pane));
         for pane in lifted.chain(floating).chain(others) {
             if self.is_behind_a_tab(pane) {
                 continue;
@@ -1123,11 +1168,12 @@ impl State {
                 && is_above(&pane)
                 && self.is_visible(pane)
                 && self.drawn_area(pane).overlaps(monitor.area);
-            let stance = match known {
+            let mut stance = match known {
                 Some(stance) if !is_covered || self.is_visible(pane) => *stance,
                 None if is_visitor => Stance::still(pane.space),
                 _ => continue,
             };
+            stance.offset += pane.look.dodged(self.moment);
             let brush = brush.moved(self.carried(pane).unwrap_or_default());
             let popups = draw_popups_of(renderer, pane, brush.view, stance);
             let (elements, shadows) = self
@@ -1151,8 +1197,12 @@ impl State {
             };
             to.extend(popups);
             to.extend(elements);
+            if self.focused() == Some(&pane.window) {
+                to.extend(specks.take().map(Element::from));
+            }
             to.extend(shadows);
         }
+        layers.floating.extend(specks.map(Element::from));
         layers
     }
 

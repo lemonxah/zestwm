@@ -338,6 +338,12 @@ impl Pane {
         (self.bar > 0 && !self.is_fullscreen).then(|| Area::new(framed.loc, size))
     }
 
+    fn surface_under(&self, at: Point<f64, Logical>, kinds: WindowSurfaceType) -> Option<Under> {
+        let origin = self.origin();
+        let (surface, offset) = self.window.surface_under(at - origin.to_f64(), kinds)?;
+        Some((surface, (origin + offset).to_f64()))
+    }
+
     pub fn origin(&self) -> Point<i32, Logical> {
         let inside = self.inside();
         let content = self.window.geometry();
@@ -950,6 +956,7 @@ impl State {
     }
 
     pub(crate) fn raise(&mut self, window: &Window) {
+        self.dodge(window);
         if let Some(at) = self.panes.iter().position(|pane| pane.window == *window) {
             let pane = self.panes.remove(at);
             self.panes.push(pane);
@@ -1247,6 +1254,7 @@ impl State {
             || self.is_locked()
             || self.fullscreen_in(monitor.space).is_some()
             || self.panel_above(monitor, at).is_some()
+            || self.is_below_a_menu(at)
         {
             return None;
         }
@@ -1442,10 +1450,35 @@ impl State {
 
     pub fn window_under(&self, at: Point<f64, Logical>) -> Option<&Window> {
         let monitor = self.monitor_at(at);
-        if self.is_locked() || self.panel_above(monitor, at).is_some() {
+        if self.is_locked()
+            || self.panel_above(monitor, at).is_some()
+            || self.unmanaged_under(at).is_some()
+        {
             return None;
         }
-        self.pane_under(at).map(|pane| &pane.window)
+        self.popup_under(at)
+            .map(|(pane, _)| pane)
+            .or_else(|| self.pane_under(at))
+            .map(|pane| &pane.window)
+    }
+
+    fn unmanaged_under(&self, at: Point<f64, Logical>) -> Option<Under> {
+        self.unmanaged.iter().rev().find_map(|surface| {
+            let origin = surface.last_configure().loc;
+            let (surface, offset) =
+                surface.surface_under(at - origin.to_f64(), (0, 0), WindowSurfaceType::ALL)?;
+            Some((surface, (origin + offset).to_f64()))
+        })
+    }
+
+    fn popup_under(&self, at: Point<f64, Logical>) -> Option<(&Pane, Under)> {
+        let popups = WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE;
+        self.front_to_back()
+            .find_map(|pane| Some((pane, pane.surface_under(at, popups)?)))
+    }
+
+    pub(crate) fn is_below_a_menu(&self, at: Point<f64, Logical>) -> bool {
+        self.unmanaged_under(at).is_some() || self.popup_under(at).is_some()
     }
 
     pub(crate) fn reaches(&self, pane: &Pane, monitor: &Monitor) -> bool {
@@ -1477,28 +1510,16 @@ impl State {
             let (surface, at) = under_from_surface_tree(screen.wl_surface(), at, origin, all)?;
             return Some((surface, at.to_f64()));
         }
-        let popups = WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE;
         let contents = WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE;
-        let find = |pane: &Pane, kinds: WindowSurfaceType| {
-            let origin = pane.origin();
-            let (surface, offset) = pane.window.surface_under(at - origin.to_f64(), kinds)?;
-            Some((surface, (origin + offset).to_f64()))
-        };
-        let unmanaged = self.unmanaged.iter().rev().find_map(|surface| {
-            let origin = surface.last_configure().loc;
-            let (surface, offset) =
-                surface.surface_under(at - origin.to_f64(), (0, 0), WindowSurfaceType::ALL)?;
-            Some((surface, (origin + offset).to_f64()))
-        });
-        unmanaged
+        self.unmanaged_under(at)
             .or_else(|| self.panel_above(monitor, at))
-            .or_else(|| self.front_to_back().find_map(|pane| find(pane, popups)))
+            .or_else(|| self.popup_under(at).map(|(_, under)| under))
             .or_else(|| match self.pane_under(at) {
                 Some(pane) => pane
                     .inside()
                     .to_f64()
                     .contains(at)
-                    .then(|| find(pane, contents))
+                    .then(|| pane.surface_under(at, contents))
                     .flatten(),
                 None => [Layer::Bottom, Layer::Background]
                     .into_iter()
