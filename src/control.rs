@@ -594,6 +594,7 @@ impl State {
     fn known_workspaces(&self) -> Value {
         self.spaces
             .iter()
+            .filter(|space| self.is_listed(space.number))
             .map(|space| {
                 let windows = self.panes.iter().filter(|pane| pane.space == space.number);
                 let asides = self.panes.iter().filter(|pane| pane.is_aside());

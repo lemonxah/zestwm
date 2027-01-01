@@ -412,3 +412,79 @@ fn media_keys_work_on_the_lock_screen() {
     strike(&mut desk, &[SUPER, THREE]);
     assert_eq!(space_on(&desk, "main"), 2);
 }
+
+fn listed(desk: &mut Desk) -> Vec<Vec<u64>> {
+    let monitors = ask(desk, "monitors").unwrap();
+    let numbers = |monitor: &serde_json::Value| {
+        let spaces = monitor["workspaces"].as_array().unwrap().iter();
+        spaces.map(|number| number.as_u64().unwrap()).collect()
+    };
+    monitors.as_array().unwrap().iter().map(numbers).collect()
+}
+
+fn open_spaces(desk: &mut Desk) -> Vec<u64> {
+    let spaces = ask(desk, "workspaces").unwrap();
+    let spaces = spaces.as_array().unwrap().iter();
+    spaces.map(|space| space["id"].as_u64().unwrap()).collect()
+}
+
+#[test]
+fn workspaces_as_needed_keep_one_empty_one_at_the_end() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let before = listed(&mut desk);
+    ask(&mut desk, "keyword layout.dynamic-workspaces true").unwrap();
+    assert_eq!(listed(&mut desk), [[1, 2]]);
+    let (_first, _) = app.open(&mut desk);
+    assert_eq!(listed(&mut desk), [[1, 2]]);
+    ask(&mut desk, "dispatch workspace 2").unwrap();
+    let (second, _) = app.open(&mut desk);
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk), [[1, 2, 3]]);
+    ask(&mut desk, "dispatch workspace 9").unwrap();
+    assert_eq!(desk.state.active_monitor().space, 3);
+    assert_eq!(open_spaces(&mut desk), [1, 2, 3]);
+    second.close();
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk), [[1, 2]]);
+    assert_eq!(desk.state.active_monitor().space, 2);
+    assert_eq!(open_spaces(&mut desk), [1, 2]);
+    let (_, third) = app.open(&mut desk);
+    desk.state.move_to_space(&third, 7);
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk), [[1, 2, 3, 4]]);
+    assert_eq!(desk.state.active_monitor().space, 3);
+    ask(&mut desk, "keyword layout.dynamic-workspaces false").unwrap();
+    assert_eq!(listed(&mut desk), before);
+}
+
+#[test]
+fn workspaces_as_needed_have_own_numbers_on_each_monitor() {
+    let mut desk = two_monitors();
+    let mut app = App::new(&mut desk);
+    ask(&mut desk, "keyword layout.dynamic-workspaces true").unwrap();
+    let before = listed(&mut desk);
+    let all: Vec<u64> = before.iter().flatten().copied().collect();
+    let mut sorted = all.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!((all.len(), sorted.len()), (4, 4));
+    let _opened = app.open(&mut desk);
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk), before);
+    let monitors = ask(&mut desk, "monitors").unwrap();
+    let monitors = monitors.as_array().unwrap();
+    let focused = monitors
+        .iter()
+        .position(|monitor| monitor["focused"] == true);
+    let spare = *before[focused.unwrap()].last().unwrap();
+    ask(&mut desk, &format!("dispatch workspace {spare}")).unwrap();
+    let _other = app.open(&mut desk);
+    app.settle(&mut desk);
+    let after = listed(&mut desk);
+    let all: Vec<u64> = after.iter().flatten().copied().collect();
+    let mut sorted = all.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!((all.len(), sorted.len()), (5, 5));
+}

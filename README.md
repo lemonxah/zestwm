@@ -276,6 +276,7 @@ dodge = true
 [layout]
 mode = "tiled"
 tiles = "split"
+dynamic-workspaces = false
 
 [workspaces]
 2 = "main"
@@ -363,6 +364,7 @@ place = [-20, -20]
 - `wobble` bends windows while they are dragged with the mouse, until they come to rest
 - `dodge` is for the mode `stacked`. When a covered window comes to the front, the windows above it slide aside and go back behind it. Their places do not change, and clicks go to these places also during the movement
 - `mode` in `[layout]` is the mode of new workspaces, and `tiles` their layout. `[workspaces]` has a mode or a layout for one workspace. They are used when a workspace is opened for the first time, and when they change
+- `dynamic-workspaces` in `[layout]` gives each display the workspaces up to the last one with windows and one empty one after them, so a display starts with two. The numbers of `[displays]` are not used then, and a shortcut for a workspace that is not there goes to the empty one
 - `[theme]` and `[bars]` are described in [Themes](#themes), [Colours](#colours) and [Title bars](#title-bars)
 - `plain` has the names of panels without blur and animations
 - `repeated-shortcuts` repeat while the keys are held. `locked-shortcuts` also work while the screen is locked, as do media keys

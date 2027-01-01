@@ -1,3 +1,4 @@
+use crate::aside::HIDDEN;
 use crate::hdr::Glow;
 use crate::layouts::Tiles;
 use crate::looks::Switch;
@@ -12,6 +13,7 @@ use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::utils::{Logical, Physical, Point, Raw, Size, Transform};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,6 +52,8 @@ pub struct Monitor {
     pub(crate) pointer_moved: bool,
     pub(crate) drawn: u64,
     pub(crate) spaces: Vec<u32>,
+    fixed: Vec<u32>,
+    first: u32,
     pub(crate) switch: Option<Switch>,
     pub(crate) zoom: Moving<f64>,
     pub(crate) pointer_at: Point<f64, Logical>,
@@ -124,7 +128,7 @@ impl Monitor {
         self.area = shown.area;
         self.is_main = shown.is_main;
         self.profile.clone_from(&shown.profile);
-        self.spaces.clone_from(&shown.spaces);
+        self.fixed.clone_from(&shown.spaces);
         self.redraw = true;
         layer_map_for_output(&self.output).arrange();
     }
@@ -274,6 +278,8 @@ impl State {
                 pointer_moved: false,
                 drawn: 0,
                 spaces: Vec::new(),
+                fixed: Vec::new(),
+                first: 0,
                 switch: None,
                 zoom: Moving::still(1.0),
                 pointer_at: middle(shown.area),
@@ -352,7 +358,87 @@ impl State {
         }
     }
 
+    fn used_spaces(&self) -> BTreeSet<u32> {
+        let panes = self.panes.iter().map(|pane| {
+            if pane.is_aside() {
+                pane.came_from
+            } else {
+                pane.space
+            }
+        });
+        panes.filter(|number| *number != HIDDEN).collect()
+    }
+
+    pub(crate) fn is_listed(&self, number: u32) -> bool {
+        !self.config.layout.dynamic_workspaces
+            || self.monitor_of(number).spaces.contains(&number)
+            || self.used_spaces().contains(&number)
+    }
+
+    pub(crate) fn reachable(&self, number: u32) -> u32 {
+        let spare = self.active_monitor().spaces.last();
+        match spare {
+            Some(spare) if !self.is_listed(number) => *spare,
+            _ => number,
+        }
+    }
+
+    pub(crate) fn list_spaces(&mut self) {
+        if !self.config.layout.dynamic_workspaces {
+            for monitor in &mut self.monitors {
+                monitor.spaces.clone_from(&monitor.fixed);
+                monitor.first = 0;
+            }
+            return;
+        }
+        let used = self.used_spaces();
+        for at in 0..self.monitors.len() {
+            let monitor = &self.monitors[at];
+            let (name, shown) = (monitor.name.clone(), monitor.space);
+            if shown == 0 {
+                self.monitors[at].spaces.clear();
+                continue;
+            }
+            let others = self.monitors.iter().filter(|other| other.name != name);
+            let mut taken: BTreeSet<u32> = others
+                .flat_map(|other| {
+                    other
+                        .spaces
+                        .iter()
+                        .copied()
+                        .chain([other.space, other.first])
+                })
+                .collect();
+            let (own, other): (BTreeSet<u32>, BTreeSet<u32>) = used
+                .iter()
+                .partition(|number| self.monitor_of(**number).name == name);
+            taken.extend(other);
+            let known = Some(monitor.first).filter(|first| *first > 0 && !taken.contains(first));
+            let first = known.into_iter().chain(own.first().copied()).min();
+            let first = first.unwrap_or(shown);
+            let last = own.last().copied().unwrap_or(first).max(first);
+            let mut own: BTreeSet<u32> = (first..=last)
+                .filter(|number| !taken.contains(number))
+                .collect();
+            let spare = (last + 1..).find(|number| !taken.contains(number));
+            own.extend(spare);
+            let is_lost = !own.contains(&shown);
+            let spare = spare.filter(|_| is_lost);
+            if let Some(spare) = spare {
+                self.make_space(spare, &name);
+            }
+            let monitor = &mut self.monitors[at];
+            monitor.first = first;
+            monitor.spaces = own.into_iter().collect();
+            if let Some(spare) = spare {
+                monitor.space = spare;
+                monitor.switch = None;
+            }
+        }
+    }
+
     pub(crate) fn choose_spaces(&mut self) {
+        self.list_spaces();
         let wanted: Vec<(u32, Name)> = self
             .monitors
             .iter()
@@ -414,6 +500,7 @@ impl State {
             self.make_space(number, &name);
             self.monitors[at].space = number;
         }
+        self.list_spaces();
     }
 
     pub(crate) fn make_space(&mut self, number: u32, home: &Name) {
@@ -449,6 +536,7 @@ impl State {
     }
 
     pub fn go_to_space(&mut self, number: u32) {
+        let number = self.reachable(number);
         let name = self.open_space(number);
         self.make_space(number, &name);
         self.switch_space(&name, number);
@@ -494,6 +582,7 @@ impl State {
     }
 
     pub fn move_to_space(&mut self, window: &Window, number: u32) {
+        let number = self.reachable(number);
         self.take_back(window);
         self.open_space(number);
         self.put_in_space(window, number);

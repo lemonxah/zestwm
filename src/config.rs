@@ -99,6 +99,7 @@ pub struct Windows {
 pub struct Layouts {
     pub mode: Way,
     pub tiles: Layout,
+    pub dynamic_workspaces: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

@@ -633,6 +633,8 @@ impl State {
             || self.target(window, wants_fullscreen),
             |place| place.space,
         );
+        let space = Some(space).filter(|space| *space != HIDDEN);
+        let space = space.map_or(HIDDEN, |space| self.reachable(space));
         let monitor = self.home_of(space);
         let screen = monitor.area;
         let is_over =
@@ -856,6 +858,7 @@ impl State {
     }
 
     pub fn arrange(&mut self) {
+        self.list_spaces();
         self.restyle();
         let places: Vec<Room> = self
             .spaces

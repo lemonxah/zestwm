@@ -288,6 +288,13 @@ fn layouts(config: &Config, screens: &[Screen]) -> Page {
             tiles().into(),
         ),
     ];
+    let grows = Field::toggle(
+        "layout.dynamic-workspaces",
+        "One empty workspace after the used ones",
+        own.dynamic_workspaces,
+        usual.dynamic_workspaces,
+    )
+    .help("Each display has the workspaces up to the last one with windows and one empty one after them. The number of workspaces is not used.");
     let spaces = (1..=10).map(|number| {
         let own = config.workspaces.get(&number.to_string());
         let own = own.map_or("", String::as_str);
@@ -307,7 +314,11 @@ fn layouts(config: &Config, screens: &[Screen]) -> Page {
         Group::new("Layout of single workspaces", spaces.collect()),
     ];
     let split = config.displays.split(screens).into_iter();
-    Page::new("Workspaces", split.chain(groups).collect())
+    let grows = Group::new("Workspaces as needed", vec![grows]);
+    Page::new(
+        "Workspaces",
+        [grows].into_iter().chain(split).chain(groups).collect(),
+    )
 }
 
 fn gradient(config: &Config) -> Vec<Field> {

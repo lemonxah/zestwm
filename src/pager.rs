@@ -238,6 +238,7 @@ impl State {
             .collect();
         let spaces = self.spaces.iter();
         let spaces: Vec<Listed> = spaces
+            .filter(|space| self.is_listed(space.number))
             .map(|space| Listed {
                 number: space.number,
                 home: self.monitor_of(space.number).name.clone(),
