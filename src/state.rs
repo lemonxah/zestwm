@@ -10,6 +10,7 @@ use crate::displays::Shared;
 use crate::extras::is_trusted;
 use crate::fingers::Fingers;
 use crate::gamma::Gamma;
+use crate::gestures::Swipe;
 use crate::graphics::Graphics;
 use crate::headless::Headless;
 use crate::lock::Lock;
@@ -217,7 +218,7 @@ pub struct State {
     pub(crate) mapped: HashMap<String, String>,
     pub(crate) pens: Pens,
     pub(crate) fingers: Fingers,
-    pub(crate) swiped: Option<Point<f64, Logical>>,
+    pub(crate) swiped: Option<Swipe>,
     pub(crate) carried: Option<Carried>,
     pub(crate) typed_with: Option<VirtualKeyboardDevice>,
     pub(crate) keymap: Option<KeymapFileId>,

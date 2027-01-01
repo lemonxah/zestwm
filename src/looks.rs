@@ -21,6 +21,8 @@ use std::time::Duration;
 
 pub(crate) type Spot = Rectangle<f64, Logical>;
 
+const SETTLES: Duration = Duration::from_millis(320);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Pace {
     speed: f64,
@@ -100,7 +102,7 @@ pub(crate) enum Way {
 }
 
 pub(crate) struct Switch {
-    pub from: u32,
+    pub from: Option<u32>,
     pub part: Moving<f64>,
     pub kind: Way,
     pub is_forward: bool,
@@ -438,15 +440,29 @@ impl State {
 
     pub(crate) fn stances(&self, monitor: &Monitor) -> Vec<Stance> {
         let own = Stance::still(monitor.space);
+        let size = monitor.area.size.to_f64();
+        if let Some(pull) = self.pull_on(monitor) {
+            let side = if pull.is_forward { 1.0 } else { -1.0 };
+            let at = |by: f64| Point::from((by * side * size.w, 0.0));
+            let own = Stance {
+                offset: at(-pull.shown()),
+                ..own
+            };
+            let beside = pull.to.map(|space| Stance {
+                space,
+                offset: at(1.0 - pull.part),
+                alpha: 1.0,
+            });
+            return [own].into_iter().chain(beside).collect();
+        }
         let Some(switch) = monitor
             .switch
             .as_ref()
-            .filter(|known| known.part.is_moving(self.moment) && known.from != monitor.space)
+            .filter(|known| known.part.is_moving(self.moment) && known.from != Some(monitor.space))
         else {
             return vec![own];
         };
         let part = switch.part.at(self.moment);
-        let size = monitor.area.size.to_f64();
         let side = if switch.is_forward { 1.0 } else { -1.0 };
         let far = |by: f64| match switch.kind {
             Way::Slide => (by * side * size.w, 0.0).into(),
@@ -457,18 +473,39 @@ impl State {
             Way::Fade => alpha.clamp(0.0, 1.0),
             _ => 1.0,
         };
-        vec![
-            Stance {
-                space: monitor.space,
-                offset: far(1.0 - part),
-                alpha: alpha(part),
-            },
-            Stance {
-                space: switch.from,
-                offset: far(-part),
-                alpha: alpha(1.0 - part),
-            },
-        ]
+        let own = Stance {
+            space: monitor.space,
+            offset: far(1.0 - part),
+            alpha: alpha(part),
+        };
+        let left = switch.from.map(|space| Stance {
+            space,
+            offset: far(-part),
+            alpha: alpha(1.0 - part),
+        });
+        [own].into_iter().chain(left).collect()
+    }
+
+    pub(crate) fn slide_on(
+        &mut self,
+        name: &Name,
+        from: Option<u32>,
+        start: f64,
+        is_forward: bool,
+    ) {
+        let now = self.now();
+        let pace = Pace::of(&self.config.animations);
+        let length = SETTLES.mul_f64((1.0 - start).clamp(0.3, 1.0));
+        let part = Moving::between(start, 1.0, now, pace.length(length), pace.curve.into());
+        if let Some(monitor) = self.monitor_mut(name) {
+            monitor.switch = Some(Switch {
+                from,
+                part,
+                kind: Way::Slide,
+                is_forward,
+            });
+        }
+        self.redraw = true;
     }
 
     pub(crate) fn switch_space(&mut self, name: &Name, to: u32) {
@@ -489,11 +526,12 @@ impl State {
             return;
         };
         let known = monitor.switch.take();
-        let back = known
-            .filter(|known| known.from == to && known.kind == kind && known.part.is_moving(now));
+        let back = known.filter(|known| {
+            known.from == Some(to) && known.kind == kind && known.part.is_moving(now)
+        });
         let start = back.map_or(0.0, |known| 1.0 - known.part.at(now));
         monitor.switch = Some(Switch {
-            from,
+            from: Some(from),
             part: Moving::between(
                 start,
                 1.0,

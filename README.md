@@ -168,7 +168,7 @@ There are two ways in which a program gets keys while another window has the foc
 - Buttons, rings, strips and dials on the tablet itself go to the window with focus, if its program knows them (`tablet-v2`). Many drawing programs do not, so each of them can send keys instead: `[pads]` in the settings, or the page Keyboard and mouse of the settings app. A button holds its keys until it is let go. A ring sends them every 15 degrees, a strip every twentieth of its length, a dial at every click. Dials need libinput 1.26 and a build with `--features dials`, which `just build` turns on if it can. The packages for Debian 12 and Ubuntu 24.04 and the archive do not have them
 - Touch screens work in programs with touch. A finger does not move the pointer
 - A pen tablet or a touch screen covers the main screen. `[devices]` in the settings, or the page Keyboard and mouse of the settings app, chooses another screen or all of them. `zwmctl dispatch map-device NAME SCREEN` does so until the device is removed or the session ends
-- Swipe with three fingers to the left or right on a touchpad: go to the next workspace or the one before. `swipe-fingers` in `[pointer]` is the number of fingers, and 0 turns it off. Other gestures go to the program
+- Swipe with three fingers to the left or right on a touchpad: go to the next workspace or the one before. The workspaces follow the fingers: let go after a third of the way or with a quick flick to change, or earlier to stay. `swipe-fingers` in `[pointer]` is the number of fingers, and 0 turns it off. `natural-scroll` turns the scroll direction of mice around and `touchpad-natural-scroll` that of touchpads. Other gestures go to the program
 
 ## Input methods
 
@@ -306,6 +306,7 @@ hardware-cursor = false
 speed = 0
 acceleration = true
 natural-scroll = false
+touchpad-natural-scroll = false
 tap = true
 swipe-fingers = 3
 zoom-wheel = true

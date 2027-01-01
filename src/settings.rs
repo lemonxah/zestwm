@@ -613,7 +613,7 @@ fn keyboard(config: &Config) -> Page {
 
 fn pointer(config: &Config) -> Page {
     let (own, usual) = (&config.pointer, config::Pointer::default());
-    let fields = vec![
+    let shared = vec![
         Field::toggle(
             "pointer.hardware-cursor",
             "Hardware cursor",
@@ -636,25 +636,19 @@ fn pointer(config: &Config) -> Page {
             usual.acceleration,
         ),
         Field::toggle(
-            "pointer.natural-scroll",
-            "Reverse the scroll direction",
-            own.natural_scroll,
-            usual.natural_scroll,
-        ),
-        Field::toggle("pointer.tap", "Tap a touchpad to click", own.tap, usual.tap),
-        Field::toggle(
             "pointer.left-handed",
             "Left-handed buttons",
             own.left_handed,
             usual.left_handed,
         ),
-        number(
-            "pointer.swipe-fingers",
-            "Fingers that change the workspace",
-            (own.swipe_fingers, usual.swipe_fingers),
-            range(FINGERS, 1),
-        )
-        .help("Swipe left or right on a touchpad with this many fingers. 0 leaves swipes to the programs."),
+    ];
+    let mouse = vec![
+        Field::toggle(
+            "pointer.natural-scroll",
+            "Reverse the scroll direction",
+            own.natural_scroll,
+            usual.natural_scroll,
+        ),
         Field::toggle(
             "pointer.zoom-wheel",
             "Super and the wheel zoom the screen",
@@ -662,7 +656,28 @@ fn pointer(config: &Config) -> Page {
             usual.zoom_wheel,
         ),
     ];
-    Page::new(DEVICES.page, vec![Group::new("Mouse and touchpad", fields)])
+    let touchpad = vec![
+        Field::toggle(
+            "pointer.touchpad-natural-scroll",
+            "Reverse the scroll direction",
+            own.touchpad_natural_scroll,
+            usual.touchpad_natural_scroll,
+        ),
+        Field::toggle("pointer.tap", "Tap a touchpad to click", own.tap, usual.tap),
+        number(
+            "pointer.swipe-fingers",
+            "Fingers that change the workspace",
+            (own.swipe_fingers, usual.swipe_fingers),
+            range(FINGERS, 1),
+        )
+        .help("Swipe left or right on a touchpad with this many fingers. 0 leaves swipes to the programs."),
+    ];
+    let groups = vec![
+        Group::new("Mouse and touchpad", shared),
+        Group::new("Mouse", mouse),
+        Group::new("Touchpad", touchpad),
+    ];
+    Page::new(DEVICES.page, groups)
 }
 
 fn startup(config: &Config) -> Page {

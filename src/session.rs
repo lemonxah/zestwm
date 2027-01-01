@@ -140,10 +140,16 @@ impl State {
             };
             let _ = device.config_accel_set_profile(profile);
         }
+        let is_touchpad = device.config_tap_finger_count() > 0;
         if device.config_scroll_has_natural_scroll() {
-            let _ = device.config_scroll_set_natural_scroll_enabled(own.natural_scroll);
+            let natural = if is_touchpad {
+                own.touchpad_natural_scroll
+            } else {
+                own.natural_scroll
+            };
+            let _ = device.config_scroll_set_natural_scroll_enabled(natural);
         }
-        if device.config_tap_finger_count() > 0 {
+        if is_touchpad {
             let _ = device.config_tap_set_enabled(own.tap);
         }
         if device.config_left_handed_is_available() {
