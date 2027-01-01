@@ -1,3 +1,4 @@
+use crate::collapse::Renumbered;
 use crate::effects::{Effects, uniform};
 use crate::looks::Spot;
 use crate::monitors::{Monitor, Name};
@@ -386,6 +387,12 @@ impl Particles {
         self.specks.retain(|speck| stays(speck));
         if self.specks.len() != before {
             self.cut = now;
+        }
+    }
+
+    pub fn renumber(&mut self, numbers: &Renumbered) {
+        for speck in &mut self.specks {
+            speck.space = numbers.now(speck.space);
         }
     }
 

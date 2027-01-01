@@ -389,3 +389,40 @@ fn modes_and_layouts_return_in_any_order() {
         }
     }
 }
+
+#[test]
+fn windows_return_to_workspaces_that_are_made_as_needed() {
+    const AS_NEEDED: &str = "[layout]\ndynamic-workspaces = true\n";
+    let mut desk = Desk::new();
+    desk.configure(AS_NEEDED);
+    let mut app = App::new(&mut desk);
+    for (number, name) in (1..).zip(&NAMES[..3]) {
+        desk.state.go_to_space(number);
+        open(&mut desk, &mut app, name);
+    }
+    let mut arrangement = serde_json::to_value(desk.state.arrangement()).unwrap();
+    for place in arrangement["places"].as_array_mut().unwrap() {
+        place["by_startup"] = "programs".into();
+    }
+    let mut after = Desk::new();
+    after.configure(AS_NEEDED);
+    let arrangement = serde_json::from_value(arrangement).unwrap();
+    after.state.take_up(arrangement).unwrap();
+    let mut app = App::new(&mut after);
+    let spaces = |desk: &Desk| -> Vec<u32> {
+        let panes = desk.state.panes.iter();
+        let mut spaces: Vec<u32> = panes.map(|pane| pane.space).collect();
+        spaces.sort_unstable();
+        spaces
+    };
+    let (third, window) = open(&mut after, &mut app, "three");
+    assert_eq!(after.state.pane(&window).unwrap().space, 3);
+    open(&mut after, &mut app, "two");
+    assert_eq!(spaces(&after), [2, 3]);
+    let (_, window) = open(&mut after, &mut app, "one");
+    assert_eq!(after.state.pane(&window).unwrap().space, 1);
+    assert_eq!(spaces(&after), [1, 2, 3]);
+    third.close();
+    app.settle(&mut after);
+    assert_eq!(spaces(&after), [1, 2]);
+}

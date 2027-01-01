@@ -878,6 +878,7 @@ impl State {
             self.set_cursor(CursorImageStatus::default_named());
         }
         self.popups.cleanup();
+        self.collapse_spaces();
         self.tell_late_sizes();
         if std::mem::take(&mut self.is_pointer_stale) {
             self.refresh_pointer();

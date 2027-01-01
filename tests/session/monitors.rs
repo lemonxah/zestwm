@@ -452,10 +452,95 @@ fn workspaces_as_needed_keep_one_empty_one_at_the_end() {
     let (_, third) = app.open(&mut desk);
     desk.state.move_to_space(&third, 7);
     app.settle(&mut desk);
-    assert_eq!(listed(&mut desk), [[1, 2, 3, 4]]);
-    assert_eq!(desk.state.active_monitor().space, 3);
+    assert_eq!(listed(&mut desk), [[1, 2, 3]]);
+    assert_eq!(desk.state.active_monitor().space, 2);
     ask(&mut desk, "keyword layout.dynamic-workspaces false").unwrap();
     assert_eq!(listed(&mut desk), before);
+}
+
+#[test]
+fn an_emptied_workspace_makes_room_for_the_ones_after_it() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    ask(&mut desk, "keyword layout.dynamic-workspaces true").unwrap();
+    let (first, _) = app.open(&mut desk);
+    ask(&mut desk, "dispatch workspace 2").unwrap();
+    let (second, two) = app.open(&mut desk);
+    ask(&mut desk, "dispatch mode tabbed").unwrap();
+    ask(&mut desk, "dispatch workspace 3").unwrap();
+    let (_third, three) = app.open(&mut desk);
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk), [[1, 2, 3, 4]]);
+    let space_of = |desk: &Desk, window| desk.state.pane(window).unwrap().space;
+
+    first.close();
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk), [[1, 2, 3]]);
+    assert_eq!(open_spaces(&mut desk), [1, 2]);
+    assert_eq!((space_of(&desk, &two), space_of(&desk, &three)), (1, 2));
+    assert_eq!(desk.state.active_monitor().space, 2);
+    assert_eq!(desk.focused(), three);
+    let spaces = ask(&mut desk, "workspaces").unwrap();
+    assert_eq!(
+        (&spaces[0]["mode"], &spaces[1]["mode"]),
+        (&json!("tabbed"), &json!("tiled"))
+    );
+
+    ask(&mut desk, "dispatch workspace 1").unwrap();
+    assert!(desk.is_visible(&two));
+    second.close();
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk), [[1, 2]]);
+    assert_eq!(desk.state.active_monitor().space, 1);
+    assert_eq!(space_of(&desk, &three), 1);
+    assert!(desk.is_visible(&three));
+    assert_eq!(desk.focused(), three);
+}
+
+#[test]
+fn a_workspace_with_only_a_window_put_aside_stays() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    ask(&mut desk, "keyword layout.dynamic-workspaces true").unwrap();
+    let (first, _) = app.open(&mut desk);
+    ask(&mut desk, "dispatch workspace 2").unwrap();
+    let (_second, two) = app.open(&mut desk);
+    ask(&mut desk, "dispatch workspace 3").unwrap();
+    let _third = app.open(&mut desk);
+    desk.state.put_aside(&two);
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk), [[1, 2, 3, 4]]);
+    first.close();
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk), [[1, 2, 3]]);
+    let clients = ask(&mut desk, "clients").unwrap();
+    let mut clients = clients.as_array().unwrap().iter();
+    let aside = clients.find(|window| window["aside"] == true).unwrap();
+    assert_eq!(aside["from"], 1);
+}
+
+#[test]
+fn workspaces_collapse_on_their_own_monitor_only() {
+    let mut desk = two_monitors();
+    let mut app = App::new(&mut desk);
+    ask(&mut desk, "keyword layout.dynamic-workspaces true").unwrap();
+    let (first, _) = app.open(&mut desk);
+    let before = listed(&mut desk);
+    let other = space_on(&desk, "left");
+    let spare = *before[1].last().unwrap();
+    ask(&mut desk, &format!("dispatch workspace {spare}")).unwrap();
+    let (_second, two) = app.open(&mut desk);
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk)[1].len(), 3);
+    first.close();
+    app.settle(&mut desk);
+    assert_eq!(listed(&mut desk), before);
+    assert_eq!(space_on(&desk, "left"), other);
+    let space = desk.state.pane(&two).unwrap().space;
+    assert_eq!(
+        (u64::from(space), space),
+        (before[1][0], space_on(&desk, "main"))
+    );
 }
 
 #[test]

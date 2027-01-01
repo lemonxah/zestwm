@@ -7,6 +7,7 @@ mod buffers;
 mod capture;
 mod carried;
 mod chosen;
+mod collapse;
 mod colour;
 pub mod config;
 pub mod control;

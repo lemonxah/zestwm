@@ -3,6 +3,7 @@ use crate::hdr::Glow;
 use crate::layouts::Tiles;
 use crate::looks::Switch;
 use crate::motion::Moving;
+use crate::places::Returning;
 use crate::state::State;
 use crate::tree::{Area, Direction, neighbour};
 use crate::windows::Pane;
@@ -358,7 +359,7 @@ impl State {
         }
     }
 
-    fn used_spaces(&self) -> BTreeSet<u32> {
+    pub(crate) fn used_spaces(&self) -> BTreeSet<u32> {
         let panes = self.panes.iter().map(|pane| {
             if pane.is_aside() {
                 pane.came_from
@@ -366,7 +367,11 @@ impl State {
                 pane.space
             }
         });
-        panes.filter(|number| *number != HIDDEN).collect()
+        let awaited = self.returning.iter().flat_map(Returning::awaited_spaces);
+        panes
+            .chain(awaited)
+            .filter(|number| *number != HIDDEN)
+            .collect()
     }
 
     pub(crate) fn is_listed(&self, number: u32) -> bool {

@@ -1,3 +1,4 @@
+use crate::collapse::Renumbered;
 use crate::config::Animations;
 use crate::css::{Animation, MOST_SHADOWS, Mood, Shift, Style, Timing, Tree};
 use crate::dodge::Dodge;
@@ -86,6 +87,14 @@ pub(crate) struct Ghost {
     pub before: Shift,
     pub on: Name,
     pub origin: Origin,
+}
+
+impl Ghost {
+    pub fn renumber(&mut self, numbers: &Renumbered) {
+        if let Origin::Window(left) = &mut self.origin {
+            left.space = numbers.now(left.space);
+        }
+    }
 }
 
 pub(crate) struct PanelLook {

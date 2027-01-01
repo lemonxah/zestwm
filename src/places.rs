@@ -1,3 +1,5 @@
+use crate::aside::HIDDEN;
+use crate::collapse::Renumbered;
 use crate::control::names;
 use crate::layouts::Tiles;
 use crate::monitors::keep_inside;
@@ -131,6 +133,31 @@ impl Returning {
             .filter(|(at, place)| is_own(place) || is_left(*at, place))
             .min_by_key(|(at, place)| (!is_own(place), place.title != title, *at))
             .map(|(at, _)| at)
+    }
+
+    pub(crate) fn awaited_spaces(&self) -> impl Iterator<Item = u32> {
+        let places = self.arrangement.places.iter().zip(&self.filled_at);
+        places
+            .filter(|(place, filled_at)| filled_at.is_none() && place.returns())
+            .map(|(place, _)| match place.space {
+                HIDDEN => place.came_from,
+                space => space,
+            })
+    }
+
+    pub(crate) fn renumber(&mut self, numbers: &Renumbered) {
+        let Arrangement { spaces, places, .. } = &mut self.arrangement;
+        spaces.retain(|space| !numbers.is_gone(space.number));
+        for space in spaces {
+            space.number = numbers.now(space.number);
+        }
+        for place in places {
+            if numbers.is_gone(place.space) || numbers.is_gone(place.came_from) {
+                place.class.clear();
+            }
+            place.space = numbers.now(place.space);
+            place.came_from = numbers.now(place.came_from);
+        }
     }
 
     fn at(&self, window: &Window) -> Option<(usize, &Place)> {
@@ -324,6 +351,7 @@ impl State {
         self.handle
             .insert_source(Timer::from_duration(WAITED_FOR), |_, (), state| {
                 state.returning = None;
+                state.arrange();
                 TimeoutAction::Drop
             })
             .map(drop)
