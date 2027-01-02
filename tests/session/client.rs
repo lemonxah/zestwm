@@ -13,6 +13,7 @@ use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
@@ -118,6 +119,8 @@ pub struct Seen {
     pub sizes: Vec<(i32, i32)>,
     pub is_fullscreen: Vec<bool>,
     pub is_resizing: Vec<bool>,
+    pub is_suspended: Vec<bool>,
+    pub frames: usize,
     pub told: Vec<usize>,
     pub is_configured: Vec<bool>,
     pub asked_to_close: Vec<usize>,
@@ -378,7 +381,7 @@ impl App {
             registry.bind(find("ext_foreign_toplevel_list_v1").0, 1, &own, ());
         let mut app = Self {
             compositor: registry.bind(find("wl_compositor").0, 5, &own, ()),
-            shell: registry.bind(find("xdg_wm_base").0, 5, &own, ()),
+            shell: registry.bind(find("xdg_wm_base").0, 6, &own, ()),
             shm: registry.bind(find("wl_shm").0, 1, &own, ()),
             constraints: registry.bind(find("zwp_pointer_constraints_v1").0, 1, &own, ()),
             layers: registry.bind(find("zwlr_layer_shell_v1").0, 4, &own, ()),
@@ -457,6 +460,7 @@ impl App {
         self.seen.sizes.push((-1, -1));
         self.seen.is_fullscreen.push(false);
         self.seen.is_resizing.push(false);
+        self.seen.is_suspended.push(false);
         self.seen.told.push(0);
         self.seen.is_configured.push(false);
         let surface = self.compositor.create_surface(&own, ());
@@ -691,7 +695,21 @@ impl Dispatch<XdgToplevel, usize> for Seen {
             let has = |state: xdg_toplevel::State| states.contains(&u32::from(state));
             seen.is_fullscreen[*id] = has(xdg_toplevel::State::Fullscreen);
             seen.is_resizing[*id] = has(xdg_toplevel::State::Resizing);
+            seen.is_suspended[*id] = has(xdg_toplevel::State::Suspended);
         }
+    }
+}
+
+impl Dispatch<WlCallback, ()> for Seen {
+    fn event(
+        seen: &mut Self,
+        _: &WlCallback,
+        _: wl_callback::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        seen.frames += 1;
     }
 }
 

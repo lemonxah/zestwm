@@ -858,3 +858,39 @@ fn a_chosen_shortcut_repeats_while_it_is_held() {
     press(&mut desk, TAB, KeyState::Released);
     assert_eq!(changes(&mut desk, 1, 300), 0);
 }
+
+#[test]
+fn a_hidden_window_is_told_that_nobody_sees_it() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (opened, _) = app.open(&mut desk);
+    app.settle(&mut desk);
+    assert!(!app.seen.is_suspended[opened.id]);
+    desk.state.go_to_space(2);
+    app.settle(&mut desk);
+    assert!(app.seen.is_suspended[opened.id]);
+    desk.state.go_to_space(1);
+    app.settle(&mut desk);
+    assert!(!app.seen.is_suspended[opened.id]);
+    app.lock(&mut desk);
+    app.settle(&mut desk);
+    assert!(app.seen.is_suspended[opened.id]);
+}
+
+#[test]
+fn a_hidden_window_that_is_recorded_keeps_drawing() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (opened, _) = app.open(&mut desk);
+    let handle = app.seen.listed[0].handle.clone().unwrap();
+    let own = app.queue.handle();
+    let source = app.window_sources.create_source(&handle, &own, ());
+    let session = app.capture(&mut desk, &source);
+    desk.state.go_to_space(2);
+    app.settle(&mut desk);
+    assert!(!app.seen.is_suspended[opened.id]);
+    session.destroy();
+    app.settle(&mut desk);
+    app.settle(&mut desk);
+    assert!(app.seen.is_suspended[opened.id]);
+}

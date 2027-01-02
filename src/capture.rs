@@ -334,6 +334,11 @@ impl State {
         }
     }
 
+    pub(crate) fn is_captured(&self, id: u64) -> bool {
+        let mut known = self.captures.known.iter();
+        known.any(|known| matches!(known.subject, Subject::Window(own) if own == id))
+    }
+
     pub(crate) fn drop_captures(&mut self) {
         let known = std::mem::take(&mut self.captures.known);
         let is_there = |known: &Known| self.view(&known.subject, None).is_some();

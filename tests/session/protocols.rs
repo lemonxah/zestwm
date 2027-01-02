@@ -123,6 +123,36 @@ fn a_hidden_picture_does_not_wait_for_ever() {
 }
 
 #[test]
+fn a_hidden_window_is_asked_for_pictures_only_at_the_end() {
+    let mut desk = Desk::new();
+    let mut app = App::new(&mut desk);
+    let (opened, _) = app.open(&mut desk);
+    desk.state.go_to_space(2);
+    app.settle(&mut desk);
+    let own = app.queue.handle();
+    opened.surface.frame(&own, ());
+    opened.surface.commit();
+    app.settle(&mut desk);
+    assert!(desk.runs_for(Duration::from_millis(1200)));
+    app.settle(&mut desk);
+    assert_eq!(app.seen.frames, 0);
+    desk.state.go_to_space(1);
+    desk.show_frame();
+    app.settle(&mut desk);
+    assert_eq!(app.seen.frames, 1);
+
+    desk.state.go_to_space(2);
+    app.settle(&mut desk);
+    opened.surface.frame(&own, ());
+    opened.surface.commit();
+    app.settle(&mut desk);
+    ask(&mut desk, "shutdown").unwrap();
+    assert!(desk.runs_for(Duration::from_millis(1200)));
+    app.settle(&mut desk);
+    assert_eq!(app.seen.frames, 2);
+}
+
+#[test]
 fn a_picture_is_shown_at_its_time() {
     let mut desk = Desk::new();
     let mut app = App::new(&mut desk);

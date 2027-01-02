@@ -817,9 +817,8 @@ impl State {
 
     fn send_hidden_frames(&self) {
         self.let_hidden_on();
-        let is_locked = self.is_locked();
         for pane in &self.panes {
-            if is_locked || !self.is_visible(pane) {
+            if self.is_unseen(pane) && !self.is_resting(pane) {
                 self.send_window_frame(&pane.window, &self.monitor_of(pane.space).output);
             }
         }
@@ -881,6 +880,7 @@ impl State {
         self.popups.cleanup();
         self.collapse_spaces();
         self.tell_late_sizes();
+        self.tell_who_is_hidden();
         if std::mem::take(&mut self.is_pointer_stale) {
             self.refresh_pointer();
         }

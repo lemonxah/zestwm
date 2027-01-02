@@ -1,9 +1,10 @@
 use crate::monitors::Name;
 use crate::state::{State, root};
-use crate::windows::surface_of;
+use crate::windows::{Pane, surface_of};
 use smithay::desktop::{PopupManager, Window};
 use smithay::input::pointer::CursorImageStatus;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
@@ -133,6 +134,34 @@ impl State {
             .flat_map(with_popups)
             .collect();
         self.let_surfaces_on(&roots, true, self.clock.now());
+    }
+
+    pub(crate) fn is_unseen(&self, pane: &Pane) -> bool {
+        self.is_locked() || !self.is_visible(pane)
+    }
+
+    pub(crate) fn is_resting(&self, pane: &Pane) -> bool {
+        self.is_unseen(pane) && !self.is_captured(pane.id) && !self.is_shutting_down()
+    }
+
+    pub(crate) fn tell_who_is_hidden(&self) {
+        for pane in &self.panes {
+            let toplevel = pane.window.toplevel();
+            let Some(toplevel) = toplevel.filter(|own| own.is_initial_configure_sent()) else {
+                continue;
+            };
+            let is_resting = self.is_resting(pane);
+            let has_changed = toplevel.with_pending_state(|state| {
+                if is_resting {
+                    state.states.set(xdg_toplevel::State::Suspended)
+                } else {
+                    state.states.unset(xdg_toplevel::State::Suspended)
+                }
+            });
+            if has_changed {
+                toplevel.send_pending_configure();
+            }
+        }
     }
 
     pub(crate) fn let_window_on(&self, window: &Window) {
