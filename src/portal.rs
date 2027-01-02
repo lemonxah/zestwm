@@ -1,5 +1,5 @@
 use crate::config::{self, Change, Config};
-use crate::registered::{Asked, Registered, TABLE, Told, full_name, title_of};
+use crate::registered::{Asked, Offers, Registered, TABLE, Told, full_name, title_of};
 use crate::settings::Message;
 use futures_util::StreamExt;
 use smithay::reexports::calloop::channel::Sender;
@@ -61,6 +61,10 @@ struct Open {
     portal: Portal,
 }
 
+fn id_of(app: &str, asked: &Asked) -> String {
+    format!("{TABLE}{}", full_name(app, &asked.id))
+}
+
 impl Portal {
     fn send(&self, message: Message) {
         let _ = self.sender.send(message);
@@ -91,32 +95,44 @@ impl Portal {
     fn save(&self, changes: &[Change]) -> Result<(), String> {
         let before = config::written(&self.file).map_err(crate::text)?;
         let after = config::changed(&before, changes)?;
-        config::save(&self.file, &after).map_err(crate::text)?;
-        self.send(Message::Reload);
+        if after != before {
+            config::save(&self.file, &after).map_err(crate::text)?;
+            self.send(Message::Reload);
+        }
         Ok(())
     }
 
-    async fn ask(
-        self,
-        bus: Connection,
-        app: String,
-        offers: Vec<(Asked, String)>,
-    ) -> zbus::Result<()> {
+    fn forget_dropped(&self, handle: &str) {
+        let dropped = self.registered.dropped(handle).into_iter();
+        let changes: Vec<Change> = dropped
+            .map(|name| (format!("{TABLE}{name}"), None))
+            .collect();
+        if let Err(error) = self.save(&changes) {
+            eprintln!("zestwm: a shortcut that a program dropped is still saved: {error}");
+        }
+    }
+
+    async fn ask(self, bus: Connection, app: String, offers: Offers) -> zbus::Result<()> {
         let notes = Proxy::new(&bus, NOTES, NOTES_PATH, NOTES).await?;
         let mut signals = notes.receive_all_signals().await?;
-        let lines: Vec<String> = offers
-            .iter()
+        let free = offers.free.iter();
+        let declined = offers.declined.iter();
+        let lines: Vec<String> = free
             .map(|(asked, keys)| format!("{keys}: {}", asked.label))
+            .chain(declined.map(|(asked, why)| format!("{} gets no key: {why}", asked.label)))
             .collect();
         let title = format!("{} asks for global shortcuts", title_of(&app));
         let actions = [
-            "allow",
-            "Allow",
-            "choose",
-            "Choose keys",
-            "refuse",
-            "Refuse",
+            ("allow", "Allow"),
+            ("choose", "Choose keys"),
+            ("refuse", "Refuse"),
         ];
+        let can_allow = !offers.free.is_empty();
+        let actions: Vec<&str> = actions
+            .into_iter()
+            .filter(|(action, _)| can_allow || *action != "allow")
+            .flat_map(|(action, label)| [action, label])
+            .collect();
         let about: HashMap<&str, Variant<'_>> =
             HashMap::from([("desktop-entry", Variant::from(app.as_str()))]);
         let note = (
@@ -153,19 +169,32 @@ impl Portal {
         Ok(())
     }
 
-    fn answered(&self, app: &str, offers: &[(Asked, String)], action: &str) {
-        let written = |keys: &dyn Fn(&str) -> String| -> Vec<Change> {
-            offers
-                .iter()
-                .map(|(asked, text)| {
-                    let id = format!("{TABLE}{}", full_name(app, &asked.id));
-                    (id, Some(keys(text).into()))
-                })
-                .collect()
+    fn allowed(&self, app: &str, offers: &Offers) -> Vec<Change> {
+        let free = offers.free.iter();
+        free.filter(|(asked, _)| self.registered.is_offered(app, asked))
+            .map(|(asked, keys)| (id_of(app, asked), Some(keys.into())))
+            .collect()
+    }
+
+    fn refused(&self, app: &str, offers: &Offers) -> Result<Vec<Change>, String> {
+        let config = self.config()?;
+        let has_keys = |asked: &Asked| {
+            let keys = config.app_shortcuts.get(&full_name(app, &asked.id));
+            keys.is_some_and(|keys| !keys.is_empty())
         };
+        let all = offers.free.iter().chain(&offers.declined);
+        let refused = all
+            .filter(|(asked, _)| self.registered.is_offered(app, asked) && !has_keys(asked))
+            .map(|(asked, _)| (id_of(app, asked), Some("".into())));
+        Ok(refused.collect())
+    }
+
+    fn answered(&self, app: &str, offers: &Offers, action: &str) {
         let saved = match action {
-            "allow" => self.save(&written(&str::to_owned)),
-            "refuse" => self.save(&written(&|_| String::new())),
+            "allow" => self.save(&self.allowed(app, offers)),
+            "refuse" => self
+                .refused(app, offers)
+                .and_then(|refused| self.save(&refused)),
             "choose" => {
                 self.send(Message::Show);
                 Ok(())
@@ -232,13 +261,14 @@ impl Portal {
         if !self.registered.bind(handle, asked.collect()) {
             return (FAILED, Answer::default());
         }
+        self.forget_dropped(handle);
         self.send(Message::Registered);
         let offers = self
             .config()
             .map(|config| self.registered.offers(handle, &config));
         let mut sessions = self.registered.sessions().into_iter();
         let own = sessions.find(|session| session.handle == handle);
-        if let Some((offers, own)) = offers.ok().filter(|offers| !offers.is_empty()).zip(own) {
+        if let Some((offers, own)) = offers.ok().filter(|own| !own.is_empty()).zip(own) {
             let asking = self.clone().ask(bus.clone(), own.app, offers);
             tokio::spawn(async move {
                 if let Err(error) = asking.await {

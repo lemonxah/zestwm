@@ -145,6 +145,8 @@ While `zestwm` runs in a window, Alt takes the place of Super.
 | Super+left button | Move a window. A tiled window follows the pointer. The window it is dropped on is split along its longer side, and the dropped window gets the half at the pointer. Two windows that share one split change places instead. Dropped elsewhere on the same screen, it goes back to its tile |
 | Super+right button | Resize a window |
 
+Keys for typing need Super, Alt or Ctrl: letters, digits, signs, space, the number pad, and keys such as Tab, Return, Insert, Menu and the arrows. Shift alone is not enough. Function keys, media keys, Print, Pause and Scroll Lock work alone. This applies to `[shortcuts]`, `[commands]` and `[app-shortcuts]`. The settings app and `zwmctl keyword` refuse other keys. In the file they are left out, and `zwmctl configerrors` shows them.
+
 The actions from Super+W to Super+Minus give way: if one of these keys has a command in `[commands]`, the command is used.
 
 ### Shortcuts of programs
@@ -153,7 +155,9 @@ There are two ways in which a program gets keys while another window has the foc
 
 **Global shortcuts.** A program asks for them through the portal `org.freedesktop.portal.GlobalShortcuts`, for example for push to talk. `zestwm` is the backend of this portal. It needs `xdg-desktop-portal`.
 
-- A program does not get keys by itself. The first time it asks, a notification shows the keys it suggests. "Allow" uses them, "Choose keys" opens the settings app, and "Refuse" gives none. Suggested keys that are in use already are left out. If nothing is left to suggest, there is no notification, and the keys are set in the settings app
+- A program does not get keys by itself. The first time it asks, a notification shows the keys it suggests. "Allow" uses them, "Choose keys" opens the settings app, and "Refuse" gives none. A suggested key that is in use already or is for typing is not given, and the notification says so
+- If the program suggests other keys for a shortcut later, the notification comes again. "Refuse" then keeps the keys it had
+- If the program removes a shortcut, its keys are removed from the file and from the settings app. If the program adds it again, the notification comes again. A program that quits keeps its keys. Programs without an app id keep the keys of removed shortcuts
 - The Shortcuts page in the settings app of zestshell lists the shortcuts of each program under its name. There the keys can be set, changed and turned off. Record beside a shortcut waits for the keys
 - In the file they are in `[app-shortcuts]`, as `"program:shortcut" = "Ctrl+Alt+M"`
 - `zwmctl app-shortcuts` lists them

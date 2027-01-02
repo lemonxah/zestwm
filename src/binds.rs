@@ -410,6 +410,12 @@ impl Display for Keys {
     }
 }
 
+pub(crate) fn typing_problem(text: &str) -> Option<String> {
+    let is_for_typing = Keys::read(text).is_ok_and(Keys::are_for_writing);
+    is_for_typing
+        .then(|| format!("{text} is for typing. Add Super, Alt or Ctrl, or take a function key"))
+}
+
 pub fn is_main_held(held: &ModifiersState, is_nested: bool) -> bool {
     if is_nested { held.alt } else { held.logo }
 }
@@ -460,6 +466,27 @@ mod tests {
         assert!(!Keys::read("Super+Escape").unwrap().is_cancel());
         assert!(Keys::read("Super+Shift_L").unwrap().is_modifier());
         assert!(!Keys::read("Super+E").unwrap().is_modifier());
+    }
+
+    #[test]
+    fn keys_for_typing_need_super_alt_or_ctrl() {
+        for text in ["g", "Shift+g", "Shift+1", "space", "KP_5", "Shift+Tab"] {
+            let problem = typing_problem(text).unwrap();
+            assert!(problem.starts_with(&format!("{text} is for typing")));
+        }
+        for text in [
+            "Ctrl+g",
+            "Super+Shift+g",
+            "Alt+space",
+            "F9",
+            "Shift+F9",
+            "Shift+Print",
+            "XF86AudioPlay",
+            "",
+            "Super+Nokey",
+        ] {
+            assert_eq!(typing_problem(text), None, "{text}");
+        }
     }
 
     #[test]

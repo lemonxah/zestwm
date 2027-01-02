@@ -67,7 +67,13 @@ async fn wait_for_name(bus: &Connection, name: &str) {
     }
 }
 
-async fn register(shortcuts: &Proxy<'_>) -> Answer {
+type Wanted = (&'static str, &'static str, &'static str);
+
+const TALK: Wanted = ("talk", "Push to talk", "CTRL+F9");
+const CLOSE: Wanted = ("close", "Close all", "LOGO+q");
+const SAY: Wanted = ("say", "Say it", "SHIFT+g");
+
+async fn register(shortcuts: &Proxy<'_>, wanted: &[Wanted]) -> Answer {
     let nothing: HashMap<&str, Variant<'_>> = HashMap::new();
     let created: Answer = shortcuts
         .call(
@@ -77,18 +83,25 @@ async fn register(shortcuts: &Proxy<'_>) -> Answer {
         .await
         .unwrap();
     assert_eq!(created.0, 0);
-    let about = |label: &'static str, keys: &'static str| {
-        HashMap::from([
-            ("description", Variant::from(label)),
-            ("preferred_trigger", Variant::from(keys)),
-        ])
+    let about = |(id, label, keys): &Wanted| {
+        let about = HashMap::from([
+            ("description", Variant::from(*label)),
+            ("preferred_trigger", Variant::from(*keys)),
+        ]);
+        (*id, about)
     };
-    let wanted = vec![
-        ("talk", about("Push to talk", "CTRL+F9")),
-        ("close", about("Close all", "LOGO+q")),
-    ];
+    let wanted: Vec<_> = wanted.iter().map(about).collect();
     let words = (path(REQUEST), path(OPENED), wanted, "", &nothing);
     shortcuts.call("BindShortcuts", &words).await.unwrap()
+}
+
+async fn note(notes: &Notes, place: usize) -> (String, String) {
+    loop {
+        if let Some(note) = notes.0.lock().unwrap().get(place) {
+            return note.clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 async fn check(session: &Session) {
@@ -106,18 +119,18 @@ async fn check(session: &Session) {
     let shortcuts = Proxy::new(&bus, BACK, PATH, SHORTCUTS).await.unwrap();
     assert_eq!(shortcuts.get_property::<u32>("version").await.unwrap(), 2);
     let mut signals = shortcuts.receive_all_signals().await.unwrap();
-    assert_eq!(register(&shortcuts).await.0, 0);
-    let note = loop {
-        if let Some(note) = notes.0.lock().unwrap().first() {
-            break note.clone();
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    };
-    assert_eq!(note.0, "org.test.App asks for global shortcuts");
-    assert_eq!(note.1, "Ctrl+F9: Push to talk");
+    assert_eq!(register(&shortcuts, &[TALK, CLOSE, SAY]).await.0, 0);
+    let (title, text) = note(&notes, 0).await;
+    assert_eq!(title, "org.test.App asks for global shortcuts");
+    let lines = [
+        "Ctrl+F9: Push to talk",
+        "Close all gets no key: Super+q is in use",
+        "Say it gets no key: Shift+g is for typing",
+    ];
+    assert_eq!(text, lines.join("\n"));
     let listed = session.ask("app-shortcuts");
     assert_eq!(listed[0]["id"], json!("close"));
-    assert_eq!(listed[1]["keys"], json!(null));
+    assert_eq!(listed[2]["keys"], json!(null));
 
     let mut window = Window::open(&session.folder, &session.display, [9, 9, 9]);
     session.ask("input key Ctrl+F9");
@@ -156,6 +169,19 @@ async fn check(session: &Session) {
     session.ask("input key Ctrl+F9");
     window.settle();
     assert!(window.seen.keys.contains(&(KEY, true)));
+    let is_saved = || session.config().contains("org.test.App:talk");
+    assert!(is_saved());
+
+    register(&shortcuts, &[CLOSE]).await;
+    until("a dropped shortcut that is not saved", || {
+        (!is_saved()).then_some(())
+    });
+    let own = Proxy::new(&bus, BACK, OPENED, OWN).await.unwrap();
+    own.call::<_, _, ()>("Close", &()).await.unwrap();
+    register(&shortcuts, &[("talk", "Push to talk", "CTRL+F8"), CLOSE]).await;
+    assert_eq!(note(&notes, 1).await.1, "Ctrl+F8: Push to talk");
+    let listed = session.ask("app-shortcuts");
+    assert_eq!(listed[1]["keys"], json!(null));
 }
 
 #[test]

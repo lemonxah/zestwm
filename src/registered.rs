@@ -3,7 +3,7 @@ use crate::config::Config;
 use crate::state::State;
 use serde_json::{Value, json};
 use smithay::backend::input::InputTime;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::mpsc::UnboundedSender;
@@ -35,12 +35,18 @@ pub enum Told {
 struct Known {
     sessions: Vec<Session>,
     keys: BTreeMap<String, String>,
-    offered: HashSet<String>,
+    offered: HashMap<String, String>,
     told: Option<UnboundedSender<Told>>,
 }
 
 #[derive(Clone, Default)]
 pub struct Registered(Arc<Mutex<Known>>);
+
+#[derive(Debug, Default)]
+pub struct Offers {
+    pub free: Vec<(Asked, String)>,
+    pub declined: Vec<(Asked, String)>,
+}
 
 pub struct Listed {
     pub name: String,
@@ -89,6 +95,12 @@ pub fn title_of(app: &str) -> String {
         Some(name) => name,
         None if app.is_empty() => "Other programs".into(),
         None => app.into(),
+    }
+}
+
+impl Offers {
+    pub fn is_empty(&self) -> bool {
+        self.free.is_empty() && self.declined.is_empty()
     }
 }
 
@@ -172,25 +184,66 @@ impl Registered {
         listed.into_values().collect()
     }
 
-    pub fn offers(&self, handle: &str, config: &Config) -> Vec<(Asked, String)> {
+    pub fn dropped(&self, handle: &str) -> Vec<String> {
+        let mut known = self.known();
+        let mut sessions = known.sessions.iter();
+        let own = sessions.find(|session| session.handle == handle);
+        let app = own.map(|session| session.app.clone()).unwrap_or_default();
+        if app.is_empty() {
+            return Vec::new();
+        }
+        let sessions = known.sessions.iter().filter(|session| session.app == app);
+        let asked: HashSet<String> = sessions
+            .flat_map(|session| &session.asked)
+            .map(|asked| full_name(&app, &asked.id))
+            .collect();
+        let of_app = full_name(&app, "");
+        let is_dropped = |name: &String| name.starts_with(&of_app) && !asked.contains(name);
+        let mut dropped: Vec<String> = known.offered.keys().cloned().collect();
+        dropped.retain(is_dropped);
+        for name in &dropped {
+            known.offered.remove(name);
+        }
+        dropped
+    }
+
+    pub fn is_offered(&self, app: &str, asked: &Asked) -> bool {
+        self.known().offered.get(&full_name(app, &asked.id)) == Some(&asked.suggested)
+    }
+
+    pub fn offers(&self, handle: &str, config: &Config) -> Offers {
         let mut used: HashSet<Keys> = config.keys().unwrap_or_default().into_keys().collect();
         let mut known = self.known();
         let mut sessions = known.sessions.iter();
         let Some(session) = sessions.find(|session| session.handle == handle).cloned() else {
-            return Vec::new();
+            return Offers::default();
         };
-        let mut offers = Vec::new();
+        let mut offers = Offers::default();
         for asked in session.asked {
             let name = full_name(&session.app, &asked.id);
-            if config.app_shortcuts.contains_key(&name) || !known.offered.insert(name) {
+            let own = config.app_shortcuts.get(&name);
+            let suggested = asked.suggested.clone();
+            let is_wanted = match known.offered.insert(name, suggested) {
+                Some(before) => before != asked.suggested,
+                None => own.is_none(),
+            };
+            let Some(text) = spelled(&asked.suggested).filter(|_| is_wanted) else {
+                continue;
+            };
+            let Ok(keys) = Keys::read(&text) else {
+                continue;
+            };
+            if own.is_some_and(|own| Keys::read(own) == Ok(keys)) {
                 continue;
             }
-            if let Some(text) = spelled(&asked.suggested)
-                && let Ok(keys) = Keys::read(&text)
-                && !keys.are_for_writing()
-                && used.insert(keys)
-            {
-                offers.push((asked, text));
+            if keys.are_for_writing() {
+                offers
+                    .declined
+                    .push((asked, format!("{text} is for typing")));
+            } else if used.insert(keys) {
+                offers.free.push((asked, text));
+            } else {
+                offers.declined.push((asked, format!("{text} is in use")));
             }
         }
         offers
@@ -280,10 +333,83 @@ mod tests {
         assert!(!registered.bind("/two", Vec::new()));
         let config = Config::read("[app-shortcuts]\n\"app:known\" = \"\"").unwrap();
         let offers = registered.offers("/one", &config);
-        let keys: Vec<&str> = offers.iter().map(|(_, keys)| keys.as_str()).collect();
-        assert_eq!(keys, ["Ctrl+F9", "XF86AudioMute"]);
+        let told = |offers: &[(Asked, String)]| -> Vec<String> {
+            offers.iter().map(|(_, text)| text.clone()).collect()
+        };
+        assert_eq!(told(&offers.free), ["Ctrl+F9", "XF86AudioMute"]);
+        assert_eq!(
+            told(&offers.declined),
+            ["Ctrl+F9 is in use", "a is for typing", "Super+q is in use"]
+        );
         assert!(registered.offers("/one", &config).is_empty());
         registered.close("/one");
         assert!(registered.listed().is_empty());
+    }
+
+    fn rebound(registered: &Registered, handle: &str, asked: Vec<Asked>) -> Vec<String> {
+        registered.open(handle, "app");
+        assert!(registered.bind(handle, asked));
+        registered.dropped(handle)
+    }
+
+    fn free(registered: &Registered, handle: &str, config: &str) -> Vec<String> {
+        let offers = registered.offers(handle, &Config::read(config).unwrap());
+        offers.free.into_iter().map(|(_, keys)| keys).collect()
+    }
+
+    #[test]
+    fn a_shortcut_that_is_removed_is_forgotten_and_offered_again() {
+        let registered = Registered::default();
+        let talk = || asked("talk", "CTRL+F9");
+        let mute = || asked("mute", "CTRL+F8");
+        let saved = "[app-shortcuts]\n\"app:mute\" = \"Ctrl+F8\"";
+        assert!(rebound(&registered, "/one", vec![talk(), mute()]).is_empty());
+        assert_eq!(free(&registered, "/one", saved), ["Ctrl+F9"]);
+        assert!(registered.is_offered("app", &talk()));
+        registered.close("/one");
+        assert!(rebound(&registered, "/two", vec![talk(), mute()]).is_empty());
+        assert!(free(&registered, "/two", saved).is_empty());
+        registered.close("/two");
+        assert_eq!(rebound(&registered, "/three", vec![talk()]), ["app:mute"]);
+        assert!(!registered.is_offered("app", &mute()));
+        assert!(free(&registered, "/three", "").is_empty());
+        registered.close("/three");
+        assert!(rebound(&registered, "/four", vec![talk(), mute()]).is_empty());
+        assert_eq!(free(&registered, "/four", ""), ["Ctrl+F8"]);
+    }
+
+    #[test]
+    fn other_sessions_and_programs_keep_their_shortcuts() {
+        let registered = Registered::default();
+        let talk = || vec![asked("talk", "CTRL+F9")];
+        for (handle, app) in [("/a", "app"), ("/b", "other"), ("/c", "")] {
+            registered.open(handle, app);
+            registered.bind(handle, talk());
+            registered.offers(handle, &Config::default());
+        }
+        assert!(rebound(&registered, "/d", vec![asked("mute", "CTRL+F8")]).is_empty());
+        registered.close("/c");
+        registered.open("/e", "");
+        registered.bind("/e", Vec::new());
+        assert!(registered.dropped("/e").is_empty());
+        registered.close("/a");
+        assert_eq!(rebound(&registered, "/f", Vec::new()), ["app:talk"]);
+    }
+
+    #[test]
+    fn a_new_suggestion_is_offered_in_place_of_the_old_one() {
+        let registered = Registered::default();
+        let saved = "[app-shortcuts]\n\"app:talk\" = \"Ctrl+F9\"";
+        rebound(&registered, "/one", vec![asked("talk", "CTRL+F9")]);
+        assert!(free(&registered, "/one", saved).is_empty());
+        registered.bind("/one", vec![asked("talk", "CTRL+F7")]);
+        assert_eq!(free(&registered, "/one", saved), ["Ctrl+F7"]);
+        assert!(!registered.is_offered("app", &asked("talk", "CTRL+F9")));
+        registered.bind("/one", vec![asked("talk", "CTRL+F9")]);
+        assert!(
+            registered
+                .offers("/one", &Config::read(saved).unwrap())
+                .is_empty()
+        );
     }
 }

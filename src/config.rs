@@ -1,4 +1,4 @@
-use crate::binds::{Action, Keys, Shortcut};
+use crate::binds::{Action, Keys, Shortcut, typing_problem};
 use crate::css::Off;
 use crate::displays::Displays;
 use crate::layouts::{Layout, Way};
@@ -76,6 +76,8 @@ pub struct Config {
     pub off: Off,
     #[serde(skip)]
     pub set: BTreeSet<String>,
+    #[serde(skip)]
+    pub left_out: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -533,6 +535,7 @@ impl Config {
             toml_edit::de::from_str(text).map_err(|error| error.message().to_owned())?;
         config.off = switched_off(text);
         config.set = set_in(text);
+        config.leave_out_keys_for_typing();
         within("windows.gap", config.windows.gap, GAPS)?;
         within("windows.outer-gap", config.windows.outer_gap, GAPS)?;
         within("windows.border", config.windows.border, BORDERS)?;
@@ -624,6 +627,22 @@ impl Config {
             *text = palette.dyed(text);
         }
         self
+    }
+
+    fn leave_out_keys_for_typing(&mut self) {
+        let left_out = &mut self.left_out;
+        let mut is_kept = |id: String, keys: &str| {
+            let problem = typing_problem(keys);
+            let is_kept = problem.is_none();
+            left_out.extend(problem.map(|problem| format!("{id}: {problem}")));
+            is_kept
+        };
+        self.shortcuts
+            .retain(|name, keys| is_kept(format!("shortcuts.{name}"), keys));
+        self.commands
+            .retain(|keys, _| is_kept(format!("commands.{keys}"), keys));
+        self.app_shortcuts
+            .retain(|name, keys| is_kept(format!("app-shortcuts.{name}"), keys));
     }
 
     pub fn keys_of(&self, action: Action) -> &str {
@@ -797,6 +816,16 @@ fn remove_empty(table: &mut Table) {
     }
 }
 
+fn check_keys(id: &str, wanted: &toml_edit::Value) -> Result<(), String> {
+    let (section, name) = id.split_once('.').unwrap_or_default();
+    let keys = match section {
+        "commands" => Some(name),
+        "shortcuts" | "app-shortcuts" => wanted.as_str(),
+        _ => None,
+    };
+    keys.and_then(typing_problem).map_or(Ok(()), Err)
+}
+
 pub fn changed(text: &str, changes: &[Change]) -> Result<String, String> {
     let mut document: DocumentMut = text
         .parse()
@@ -808,6 +837,9 @@ pub fn changed(text: &str, changes: &[Change]) -> Result<String, String> {
                 rules.remove(index);
             }
             continue;
+        }
+        if let Some(wanted) = wanted {
+            check_keys(id, wanted)?;
         }
         let (table, name) = place(&mut document, id)?;
         match (wanted, table.get_mut(name)) {
@@ -932,6 +964,32 @@ mod tests {
         assert_eq!(own, Some(&Shortcut::Command("true".into())));
         let twice = "[shortcuts]\nshortcuts = \"Super+E\"\n[commands]\n\"Super+E\" = \"true\"";
         assert!(Config::read(twice).is_err());
+    }
+
+    #[test]
+    fn keys_for_typing_are_left_out_and_not_written() {
+        let text = "[shortcuts]\nclose = \"Shift+q\"\n[commands]\n\"g\" = \"true\"\n\"F9\" = \"true\"\n[app-shortcuts]\n\"app:talk\" = \"Shift+g\"\n\"app:mute\" = \"Ctrl+g\"\n";
+        let config = Config::read(text).unwrap();
+        assert_eq!(config.keys_of(Action::Close), Action::Close.usual());
+        assert_eq!(config.commands.len(), 1);
+        assert_eq!(config.app_shortcuts.len(), 1);
+        assert_eq!(config.left_out.len(), 3);
+        assert!(config.left_out[2].starts_with("app-shortcuts.app:talk: Shift+g is for typing"));
+        for (id, keys) in [
+            ("shortcuts.close", "Shift+q"),
+            ("commands.Shift+g", "true"),
+            ("app-shortcuts.app:mute", "g"),
+        ] {
+            let error = changed(text, &[(id.into(), Some(keys.into()))]).unwrap_err();
+            assert!(error.contains("is for typing"), "{id}: {error}");
+        }
+        let after = changed(
+            text,
+            &[("app-shortcuts.app:talk".into(), Some("F8".into()))],
+        );
+        assert!(after.unwrap().contains("\"app:talk\" = \"F8\""));
+        let after = changed(text, &[("commands.g".into(), None)]).unwrap();
+        assert!(!after.contains("\"g\""));
     }
 
     #[test]

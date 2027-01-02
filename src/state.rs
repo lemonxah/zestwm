@@ -550,6 +550,7 @@ impl State {
         self.problem
             .as_deref()
             .into_iter()
+            .chain(self.undyed.left_out.iter().map(String::as_str))
             .chain(look.lines())
             .collect()
     }

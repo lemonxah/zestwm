@@ -1,4 +1,4 @@
-use crate::binds::Action;
+use crate::binds::{Action, typing_problem};
 use crate::config::{
     self, AMOUNTS, ANGLES, BLUR_PASSES, BLUR_SIZES, BORDERS, Change, Config, DELAYS, DIMS,
     FALLOFFS, FINGERS, GAPS, NOISES, OPACITIES, Opening, PACES, PERCENTS, RATES, ROUNDINGS,
@@ -122,7 +122,9 @@ fn app_shortcuts(config: &Config, registered: &Registered) -> Vec<Group> {
         )
         .keys();
         let field = match spelled(&own.asked.suggested) {
-            Some(suggested) => field.help(format!("Suggested: {suggested}")),
+            Some(suggested) => field.help(
+                typing_problem(&suggested).unwrap_or_else(|| format!("Suggested: {suggested}")),
+            ),
             None => field,
         };
         apps.entry(title_of(&own.app)).or_default().push(field);
@@ -1742,6 +1744,9 @@ mod tests {
         assert_eq!(field.label, "Mute the microphone");
         assert_eq!(field.value, json!(""));
         assert_eq!(field.help.as_deref(), Some("Suggested: Super+m"));
+        let error = apply(&mut settings, json!({ id: "Shift+m" })).unwrap_err();
+        assert!(error.contains("Shift+m is for typing"), "{error}");
+        assert_eq!(value(&mut settings, id), json!(""));
         apply(&mut settings, json!({ id: "Ctrl+Alt+M" })).unwrap();
         assert_eq!(value(&mut settings, id), json!("Ctrl+Alt+M"));
         registered.close("/session");
