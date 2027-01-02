@@ -24,7 +24,7 @@ use smithay::reexports::wayland_server::Display;
 use smithay::wayland::presentation::Refresh;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const EGL: &str = "libEGL.so.1";
 const RATE: f64 = 60.0;
@@ -41,11 +41,18 @@ struct Head {
     hdr: Option<Hdr>,
     canvas: Option<Canvas>,
     is_waiting: bool,
+    due: Option<Instant>,
 }
 
 pub struct Headless {
     renderer: GlesRenderer,
     heads: Vec<Head>,
+}
+
+fn next_due(last: Option<Instant>, now: Instant, frame: Duration) -> Instant {
+    last.map(|last| last + frame)
+        .filter(|due| *due > now)
+        .unwrap_or(now + frame)
 }
 
 pub(crate) fn renderer() -> Result<GlesRenderer, String> {
@@ -81,6 +88,7 @@ impl Head {
             hdr: None,
             canvas: None,
             is_waiting: false,
+            due: None,
         }
     }
 
@@ -236,11 +244,13 @@ impl State {
                 continue;
             }
             head.is_waiting = true;
+            let due = next_due(head.due, Instant::now(), frame);
+            head.due = Some(due);
             if let Err(error) = headless.draw(self, &name) {
                 eprintln!("zestwm: {name}: {error}");
             }
             self.is_drawn(&name);
-            let timer = Timer::from_duration(frame);
+            let timer = Timer::from_deadline(due);
             let waiting = self.handle.insert_source(timer, move |_, (), state| {
                 let heads = state.headless.iter_mut().flat_map(|own| &mut own.heads);
                 for head in heads.filter(|head| head.name == name) {
@@ -335,5 +345,17 @@ mod tests {
         assert_eq!(two[1].rate, Some(120.0));
         assert_eq!(two.len(), 2);
         assert!(read(&["big"]).is_err());
+    }
+
+    #[test]
+    fn time_spent_drawing_does_not_slow_the_pictures() {
+        let frame = Duration::from_millis(16);
+        let start = Instant::now();
+        let first = next_due(None, start, frame);
+        assert_eq!(first, start + frame);
+        let drawn = first + Duration::from_millis(3);
+        assert_eq!(next_due(Some(first), drawn, frame), first + frame);
+        let much_later = first + Duration::from_secs(1);
+        assert_eq!(next_due(Some(first), much_later, frame), much_later + frame);
     }
 }
